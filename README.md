@@ -1,4 +1,4 @@
-# MC Panel
+# MC Butter
 
 A small web panel for a Minecraft server running on Kubernetes (`itzg/minecraft` chart).
 A React and TypeScript front end on a Python (FastAPI) JSON API.

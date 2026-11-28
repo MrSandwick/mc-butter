@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { Navigate } from 'react-router'
 import { useLogin, useSession } from '../auth/session'
 import { useFlash } from '../components/flash'
-import { Button, field, row } from '../components/ui'
+import { Logo } from '../components/icons'
+import { Button, card, field } from '../components/ui'
 
 export function LoginPage() {
   const session = useSession()
@@ -13,17 +14,21 @@ export function LoginPage() {
   if (session.data?.logged_in) return <Navigate to="/" replace />
 
   return (
-    <>
-      <h1>MC Panel</h1>
+    <div className={`${card} mx-auto mt-[12vh] max-w-sm border-t-4 border-t-accent p-8`}>
+      <div className="mb-6 flex flex-col items-center text-center">
+        <Logo className="mb-3 size-24" />
+        <h1 className="text-2xl font-semibold tracking-tight">MC Butter</h1>
+        <p className="mt-1 text-sm text-muted">Sign in to manage your server</p>
+      </div>
       <form
-        className={row}
+        className="flex flex-col gap-3"
         onSubmit={(event) => {
           event.preventDefault()
           flash('')
           login.mutate(password, {
             onError: (error) => {
               setPassword('')
-              flash(error.message)
+              flash(error.message, 'error')
             },
           })
         }}
@@ -41,6 +46,6 @@ export function LoginPage() {
         />
         <Button disabled={login.isPending}>Log in</Button>
       </form>
-    </>
+    </div>
   )
 }

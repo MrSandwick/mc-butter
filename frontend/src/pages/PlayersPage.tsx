@@ -3,7 +3,8 @@ import { useState } from 'react'
 import { api } from '../api/client'
 import type { PlayerAction } from '../api/types'
 import { Notice, useFlash } from '../components/flash'
-import { Button, field, row } from '../components/ui'
+import { Icon } from '../components/icons'
+import { Button, card, field, Loading, PageHeader, row, SectionTitle } from '../components/ui'
 
 const ACTIONS: Record<PlayerAction, string> = {
   'whitelist-add': 'Add to whitelist',
@@ -13,14 +14,30 @@ const ACTIONS: Record<PlayerAction, string> = {
   kick: 'Kick',
 }
 
-function Names({ names }: { names: string[] }) {
-  if (names.length === 0) return <p>None found</p>
+function Names({ title, names }: { title: string; names: string[] }) {
   return (
-    <ul className="list-disc pl-6">
-      {names.map((name, index) => (
-        <li key={`${index}-${name}`}>{name}</li>
-      ))}
-    </ul>
+    <section>
+      <SectionTitle count={names.length}>{title}</SectionTitle>
+      <div className={card}>
+        {names.length === 0 ? (
+          <p className="p-4 text-sm text-muted">None found</p>
+        ) : (
+          <ul className="divide-y divide-line">
+            {names.map((name, index) => (
+              <li key={`${index}-${name}`} className="flex items-center gap-3 px-4 py-2.5">
+                <span
+                  className="flex size-8 items-center justify-center rounded-md bg-accent-soft text-sm font-semibold text-accent-ink uppercase"
+                  aria-hidden="true"
+                >
+                  {name.charAt(0)}
+                </span>
+                <span className="min-w-0 text-sm font-medium wrap-anywhere">{name}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
   )
 }
 
@@ -36,12 +53,12 @@ function ActionForm() {
       setName('')
       return client.invalidateQueries({ queryKey: ['players'] })
     },
-    onError: (error) => flash(error.message),
+    onError: (error) => flash(error.message, 'error'),
   })
 
   return (
     <form
-      className={row}
+      className={`${card} ${row} mb-8 p-4`}
       onSubmit={(event) => {
         event.preventDefault()
         flash('')
@@ -50,7 +67,7 @@ function ActionForm() {
     >
       <input
         type="text"
-        className={field}
+        className={`${field} min-w-48 flex-1`}
         pattern="[A-Za-z0-9_]{1,16}"
         title="1-16 letters, digits or underscores"
         placeholder="Player name"
@@ -78,24 +95,26 @@ function ActionForm() {
 
 export function PlayersPage() {
   const players = useQuery({ queryKey: ['players'], queryFn: api.players, gcTime: 0 })
+  const failure = players.data?.error ?? (players.isError ? players.error.message : null)
   return (
     <>
-      <h1>Players</h1>
-      {players.data?.error ? (
-        <Notice>{players.data.error}</Notice>
-      ) : players.isError ? (
-        <Notice>{players.error.message}</Notice>
+      <PageHeader title="Players" description="Manage the whitelist, operators and connections." />
+      {failure ? (
+        <Notice tone="error">{failure}</Notice>
+      ) : players.data ? (
+        <div className={`${card} mb-4 flex items-center gap-3 p-4`}>
+          <Icon name="players" className="size-5 text-accent-ink" />
+          <p className="min-w-0 text-sm font-medium wrap-anywhere">{players.data.online}</p>
+        </div>
       ) : (
-        <p>{players.data ? players.data.online : 'Loading…'}</p>
+        <Loading />
       )}
       <ActionForm />
       {players.data && (
-        <>
-          <h2>Whitelist</h2>
-          <Names names={players.data.whitelist} />
-          <h2>Operators</h2>
-          <Names names={players.data.ops} />
-        </>
+        <div className="grid items-start gap-6 sm:grid-cols-2">
+          <Names title="Whitelist" names={players.data.whitelist} />
+          <Names title="Operators" names={players.data.ops} />
+        </div>
       )}
     </>
   )

@@ -1,6 +1,6 @@
 import { Navigate, Outlet } from 'react-router'
 import { useSession } from '../auth/session'
-import { Button } from './ui'
+import { Button, Loading } from './ui'
 
 /** Convenience only: the API checks the session itself on every request. */
 export function RequireLogin() {
@@ -10,11 +10,13 @@ export function RequireLogin() {
   }
   if (session.isError) {
     return (
-      <>
-        <p role="alert">{session.error.message}</p>
+      <div className="py-12 text-center">
+        <p className="mb-4" role="alert">
+          {session.error.message}
+        </p>
         <Button onClick={() => session.refetch()}>Try again</Button>
-      </>
+      </div>
     )
   }
-  return <p>Loading…</p>
+  return <Loading />
 }

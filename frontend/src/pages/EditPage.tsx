@@ -3,7 +3,8 @@ import { useState } from 'react'
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router'
 import { api } from '../api/client'
 import { useFlash } from '../components/flash'
-import { Button, field, row } from '../components/ui'
+import { Icon } from '../components/icons'
+import { button, Button, card, Loading, PageHeader, row } from '../components/ui'
 import { filesUrl, parentOf } from './paths'
 
 function Editor({ path, initial }: { path: string; initial: string }) {
@@ -19,27 +20,41 @@ function Editor({ path, initial }: { path: string; initial: string }) {
 
   return (
     <form
+      className={`${card} overflow-hidden`}
       onSubmit={(event) => {
         event.preventDefault()
         flash('')
         save.mutate(undefined, {
           onSuccess: ({ message }) => navigate(folder, { state: { flash: message } }),
           // Stay here so that a failed save does not lose the edits.
-          onError: (error) => flash(error.message),
+          onError: (error) => flash(error.message, 'error'),
         })
       }}
     >
+      <div className="flex items-center gap-2 border-b border-line bg-sunken px-4 py-2.5">
+        <Icon name="file" className="size-4 text-muted" />
+        <span className="min-w-0 font-mono text-sm wrap-anywhere">{path}</span>
+        {content !== initial && (
+          <span className="ml-auto shrink-0 rounded-full bg-warn-soft px-2 py-0.5 text-xs font-medium text-warn-ink">
+            Unsaved changes
+          </span>
+        )}
+      </div>
       <textarea
-        className={`${field} min-h-[60vh] w-full font-mono`}
+        className="block min-h-[60vh] w-full resize-y bg-surface p-4 font-mono text-[13px] leading-relaxed -outline-offset-2"
         spellCheck={false}
         aria-label="File content"
         value={content}
         onChange={(event) => setContent(event.target.value)}
       />
-      <p className={row}>
-        <Button disabled={save.isPending}>Save</Button>
-        <Link to={folder}>Cancel</Link>
-      </p>
+      <div className={`${row} justify-end border-t border-line bg-sunken px-4 py-3`}>
+        <Link className={button('quiet')} to={folder}>
+          Cancel
+        </Link>
+        <Button icon="check" disabled={save.isPending}>
+          Save
+        </Button>
+      </div>
     </form>
   )
 }
@@ -55,13 +70,13 @@ export function EditPage() {
   })
 
   if (file.isError && !file.data) {
-    return <Navigate to="/files" replace state={{ flash: file.error.message }} />
+    return <Navigate to="/files" replace state={{ flash: file.error.message, tone: 'error' }} />
   }
 
   return (
     <>
-      <h1 className="wrap-anywhere">Edit {path}</h1>
-      {file.data ? <Editor key={path} path={path} initial={file.data.content} /> : <p>Loading…</p>}
+      <PageHeader title="Edit file" />
+      {file.data ? <Editor key={path} path={path} initial={file.data.content} /> : <Loading />}
     </>
   )
 }

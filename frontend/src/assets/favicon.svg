@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Three pancakes, bottom first: a darker edge under a golden top. -->
+  <g stroke="#9a5518" stroke-width="1.5" stroke-linejoin="round">
+    <path fill="#d9892b" d="M5 46v5c0 5 12 9 27 9s27-4 27-9v-5z"/>
+    <ellipse fill="#f6c06a" cx="32" cy="46" rx="27" ry="9"/>
+    <path fill="#d9892b" d="M6 37v5c0 5 11.6 9 26 9s26-4 26-9v-5z"/>
+    <ellipse fill="#f6c06a" cx="32" cy="37" rx="26" ry="9"/>
+    <path fill="#d9892b" d="M5 28v5c0 5 12 9 27 9s27-4 27-9v-5z"/>
+    <ellipse fill="#fbd084" cx="32" cy="28" rx="27" ry="9.5"/>
+  </g>
+  <!-- Syrup: a pool with drips over the edge -->
+  <g fill="none" stroke="#b0561a" stroke-width="5" stroke-linecap="round">
+    <path d="M18 30v10"/>
+    <path d="M39 31v14"/>
+    <path d="M48 29v7"/>
+  </g>
+  <ellipse fill="#b0561a" cx="32" cy="28" rx="19" ry="6"/>
+  <!-- A pat of butter -->
+  <g stroke="#c48500" stroke-width="1.2" stroke-linejoin="round">
+    <path fill="#ffd33d" d="M20 16l12 5.5v9L20 25z"/>
+    <path fill="#f2b100" d="M44 16l-12 5.5v9L44 25z"/>
+    <path fill="#fff09c" d="M20 16l12-5.5L44 16l-12 5.5z"/>
+  </g>
+</svg>

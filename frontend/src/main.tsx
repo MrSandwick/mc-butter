@@ -8,6 +8,10 @@ import './index.css'
 
 const queryClient = createQueryClient()
 
+// A one-off message must not come back when the page is reloaded.
+// React Router keeps navigation state under `usr`.
+window.history.replaceState({ ...window.history.state, usr: null }, '')
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
