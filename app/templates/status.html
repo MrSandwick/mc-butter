@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Server status</h1>
+<div hx-get="/partial/status" hx-trigger="load, every 5s">Loading…</div>
+<h2>Restart</h2>
+<p>Players are disconnected while the server restarts.</p>
+<form method="post" action="/restart" class="row">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label><input type="checkbox" required> I want to restart now</label>
+  <button class="danger">Restart server</button>
+</form>
+{% endblock %}

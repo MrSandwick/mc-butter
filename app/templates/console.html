@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Console</h1>
+<form method="post" action="/console" class="row">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="text" name="command" class="grow" placeholder="say Hello" aria-label="Command" required autofocus>
+  <button>Send</button>
+</form>
+{% if output %}<pre>{{ output }}</pre>{% endif %}
+<h2>Server log (last 200 lines)</h2>
+<pre class="log" hx-get="/partial/logs" hx-trigger="load, every 5s">Loading…</pre>
+{% endblock %}

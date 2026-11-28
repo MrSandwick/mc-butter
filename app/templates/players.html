@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Players</h1>
+{% if error %}<p class="flash">{{ error }}</p>{% else %}<p>{{ online }}</p>{% endif %}
+<form method="post" action="/players" class="row">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="text" name="name" pattern="[A-Za-z0-9_]{1,16}" placeholder="Player name" aria-label="Player name" required>
+  <select name="action" aria-label="Action">
+    <option value="whitelist-add">Add to whitelist</option>
+    <option value="whitelist-remove">Remove from whitelist</option>
+    <option value="op">Make operator</option>
+    <option value="deop">Remove operator</option>
+    <option value="kick">Kick</option>
+  </select>
+  <button>Apply</button>
+</form>
+<h2>Whitelist</h2>
+<ul>{% for n in whitelist %}<li>{{ n }}</li>{% else %}<li>None found</li>{% endfor %}</ul>
+<h2>Operators</h2>
+<ul>{% for n in ops %}<li>{{ n }}</li>{% else %}<li>None found</li>{% endfor %}</ul>
+{% endblock %}

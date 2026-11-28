@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>MC Panel</h1>
+<form method="post" action="/login" class="row">
+  <input type="password" name="password" placeholder="Password" aria-label="Password" required autofocus>
+  <button>Log in</button>
+</form>
+{% endblock %}
