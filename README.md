@@ -1,7 +1,16 @@
 # MC Panel
 
 A small web panel for a Minecraft server running on Kubernetes (`itzg/minecraft` chart).
-Python, FastAPI, server-rendered pages with HTMX.
+A React and TypeScript front end on a Python (FastAPI) JSON API.
+
+| Part | Stack | Folder |
+|---|---|---|
+| Front end | React 19, TypeScript, Vite, React Router, TanStack Query, Tailwind CSS | `frontend/` |
+| API | Python 3.13, FastAPI | `app/` |
+| Tests | Vitest and Testing Library; pytest | `frontend/src/test/`, `tests/` |
+| Delivery | Multi-stage Docker build, GitHub Actions, Kubernetes | `Dockerfile`, `deploy/` |
+
+FastAPI serves the API under `/api` and the built front end from the same origin, so there is no CORS.
 
 | Page | Does | Uses |
 |---|---|---|
@@ -10,11 +19,34 @@ Python, FastAPI, server-rendered pages with HTMX.
 | Players | Whitelist, operators, kick | RCON, `whitelist.json`, `ops.json` |
 | Files | Browse, upload, edit, download, move to trash | The server's data volume |
 
-## Run the tests
+## Develop
+
+Needs Python 3.13 and Node 22.12 or newer. Run the API and the Vite dev server in two terminals.
+
+API (it needs a kubeconfig and a reachable RCON port for the pages that use them):
 
     python3 -m venv .venv && . .venv/bin/activate
     pip install -r requirements-dev.txt
+    export PANEL_PASSWORD='<12+ characters>' PANEL_SECRET_KEY="$(openssl rand -hex 32)"
+    export DATA_DIR=/path/to/a/test/folder
+    uvicorn app.main:create_app --factory --reload
+
+Front end, at http://localhost:5173 (it forwards `/api` to port 8000):
+
+    cd frontend
+    npm ci
+    npm run dev
+
+## Run the tests
+
     python -m pytest -q
+
+    cd frontend
+    npm run lint
+    npm test
+    npm run build
+
+On Windows without Developer Mode, the two symlink tests are skipped. CI runs them on Linux.
 
 ## Deploy
 
@@ -57,6 +89,10 @@ Run on the control-plane node.
 - Do not expose the panel to the internet. It has one shared password and no TLS of its own.
 - Anyone logged in can upload mods (code that runs in the server pod), read server files
   (including the RCON password in `server.properties`) and run any console command.
+- The session is a signed HttpOnly, SameSite=strict cookie, valid for 8 hours after login. Every
+  change also needs the CSRF token in the `X-CSRF-Token` header; the front end keeps it in memory only.
+- Requests without a session or token, or over the size limit, are refused before the body is read.
+- A Content-Security-Policy allows only the panel's own files. Server text is never rendered as HTML.
 - `patch` on the Deployment is needed for restart, but it also allows changing the pod template.
   A stolen panel token could therefore run another image in this namespace.
 - Behind a LAN HTTPS gateway, set `COOKIE_SECURE=true` and add an ingress NetworkPolicy for port 8000.

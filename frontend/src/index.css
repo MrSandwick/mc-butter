@@ -1,0 +1,40 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-accent: #2f7d32;
+  --color-danger: #b3261e;
+  --color-line: #8884;
+  --color-shade: #8881;
+}
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+  }
+
+  h1 {
+    @apply my-4 text-3xl font-bold;
+  }
+
+  h2 {
+    @apply mt-6 mb-3 text-2xl font-bold;
+  }
+
+  p {
+    @apply my-3;
+  }
+
+  a {
+    @apply underline;
+  }
+
+  button,
+  summary {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: wait;
+    opacity: 0.6;
+  }
+}

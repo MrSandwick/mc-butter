@@ -1,5 +1,4 @@
 import io
-import re
 import socket
 import struct
 import threading
@@ -10,140 +9,379 @@ from fastapi.testclient import TestClient
 from app import rcon
 from app.config import Settings
 from app.files import FileError, Files
-from app.main import create_app
+from app.main import UI_PATHS, create_app
+
+PASSWORD = "correct-horse-battery"
+GET_URLS = ["/api/status", "/api/logs", "/api/players", "/api/files",
+            "/api/files/download?path=server.properties",
+            "/api/files/content?path=server.properties"]
+POST_URLS = ["/api/logout", "/api/restart", "/api/console", "/api/players",
+             "/api/files/content", "/api/files/upload", "/api/files/trash"]
 
 
 class FakeKube:
     restarted = 0
+    broken = False
+
+    def _check(self):
+        if self.broken:
+            raise RuntimeError("cluster details that must stay in the log")
 
     def status(self):
+        self._check()
         return {"desired": 1, "ready": 1, "pods": [
             {"name": "minecraft-abc", "phase": "Running", "ready": True, "restarts": 0}]}
 
     def restart(self):
+        self._check()
         self.restarted += 1
 
     def logs(self):
+        self._check()
         return "[Server] <script>alert(1)</script>"
+
+
+class Env:
+    def __init__(self, tmp_path, **settings):
+        self.root = tmp_path / "data"
+        self.root.mkdir()
+        (self.root / "server.properties").write_bytes(b"motd=hi\r\n")
+        (self.root / "whitelist.json").write_text('[{"name": "Steve"}]')
+        (tmp_path / "secret.txt").write_text("outside")
+        # Windows refuses symlinks without Developer Mode; those tests are then skipped.
+        try:
+            (self.root / "escape").symlink_to(tmp_path, target_is_directory=True)
+            self.symlinks = True
+        except OSError:
+            self.symlinks = False
+        self.dist = tmp_path / "dist"
+        (self.dist / "assets").mkdir(parents=True)
+        (self.dist / "index.html").write_text("<div id=root></div>")
+        (self.dist / "assets" / "app.js").write_text("console.log(1)")
+        self.sent = []
+        self.rcon_error = None
+        self.kube = FakeKube()
+        self.settings = Settings(password=PASSWORD, secret_key="k" * 40,
+                                 data_dir=str(self.root), **settings)
+        self.app = create_app(self.settings, self.kube, self._rcon, dist=self.dist)
+        self.client = TestClient(self.app)
+
+    def _rcon(self, host, port, password, command):
+        if self.rcon_error:
+            raise rcon.RconError(self.rcon_error)
+        self.sent.append(command)
+        return "ok"
+
+    def need_symlinks(self):
+        if not self.symlinks:
+            pytest.skip("This system does not allow creating symlinks")
+
+    def login(self):
+        response = self.client.post("/api/login", json={"password": PASSWORD})
+        assert response.status_code == 200
+        self.client.headers["X-CSRF-Token"] = response.json()["csrf"]
+        return self.client
 
 
 @pytest.fixture
 def env(tmp_path):
-    root = tmp_path / "data"
-    root.mkdir()
-    (root / "server.properties").write_bytes(b"motd=hi\r\n")
-    (root / "whitelist.json").write_text('[{"name": "Steve"}]')
-    (tmp_path / "secret.txt").write_text("outside")
-    (root / "escape").symlink_to(tmp_path)
-    sent = []
-    kube = FakeKube()
-    settings = Settings(password="correct-horse-battery", secret_key="k" * 40, data_dir=str(root))
-    app = create_app(settings, kube, lambda h, p, pw, cmd: sent.append(cmd) or "ok")
-    return TestClient(app), root, sent, kube
+    return Env(tmp_path)
 
 
-def login(client):
-    client.post("/login", data={"password": "correct-horse-battery"})
-    return re.search(r'name="csrf" value="([^"]+)"', client.get("/").text).group(1)
+# --- sign in ---
+
+@pytest.mark.parametrize("url", GET_URLS)
+def test_reading_needs_login(env, url):
+    response = env.client.get(url)
+    assert response.status_code == 401 and response.json() == {"detail": "Log in first."}
 
 
-@pytest.mark.parametrize("url", ["/", "/console", "/players", "/files", "/download?path=server.properties",
-                                 "/edit?path=server.properties", "/partial/logs", "/partial/status"])
-def test_pages_need_login(env, url):
-    response = env[0].get(url, follow_redirects=False)
-    assert response.status_code == 303 and response.headers["location"] == "/login"
+@pytest.mark.parametrize("url", POST_URLS)
+def test_changing_needs_login(env, url):
+    assert env.client.post(url, json={}).status_code == 401
+    # A made-up token does not help without a session.
+    assert env.client.post(url, json={}, headers={"X-CSRF-Token": "x"}).status_code == 401
+    assert env.sent == [] and env.kube.restarted == 0
+
+
+@pytest.mark.parametrize("url", POST_URLS)
+def test_csrf_is_required(env, url):
+    client = env.login()
+    del client.headers["X-CSRF-Token"]
+    body = {"command": "stop", "action": "op", "name": "Alex",
+            "path": "server.properties", "content": "changed"}
+    assert client.post(url, json=body).status_code == 403
+    assert client.post(url, json=body, headers={"X-CSRF-Token": "bad"}).status_code == 403
+    assert env.sent == [] and env.kube.restarted == 0
+    assert (env.root / "server.properties").read_bytes() == b"motd=hi\r\n"
+    assert client.get("/api/session").json()["logged_in"]
+
+
+def test_csrf_in_the_body_is_not_accepted(env):
+    client = env.login()
+    token = client.headers.pop("X-CSRF-Token")
+    assert client.post("/api/restart", data={"csrf": token}).status_code == 403
+
+
+def test_session_reports_token_only_when_logged_in(env):
+    assert env.client.get("/api/session").json() == {"logged_in": False, "csrf": ""}
+    token = env.login().headers["X-CSRF-Token"]
+    assert env.client.get("/api/session").json() == {"logged_in": True, "csrf": token}
+
+
+def test_old_token_stops_working_after_new_login(env):
+    old = env.login().headers["X-CSRF-Token"]
+    env.login()
+    assert env.client.post("/api/restart", headers={"X-CSRF-Token": old}).status_code == 403
+
+
+def test_logout(env):
+    client = env.login()
+    assert client.post("/api/logout").status_code == 200
+    assert client.get("/api/status").status_code == 401
+
+
+@pytest.mark.parametrize("secure", [False, True])
+def test_cookie_flags(tmp_path, secure):
+    env = Env(tmp_path, cookie_secure=secure)
+    cookie = env.client.post("/api/login", json={"password": PASSWORD}).headers["set-cookie"]
+    flags = cookie.lower()
+    assert cookie.startswith("mc_panel=")
+    assert "httponly" in flags and "samesite=strict" in flags and "max-age=28800" in flags
+    assert ("secure" in flags) is secure
+
+
+def test_forged_cookie_is_ignored(env):
+    env.client.cookies.set("mc_panel", "eyJ1c2VyIjogImFkbWluIn0=.forged.signature")
+    assert env.client.get("/api/status").status_code == 401
 
 
 def test_wrong_password_and_rate_limit(env):
-    client = env[0]
     for _ in range(5):
-        assert client.post("/login", data={"password": "nope"}).status_code == 401
-    assert client.post("/login", data={"password": "correct-horse-battery"}).status_code == 429
+        assert env.client.post("/api/login", json={"password": "nope"}).status_code == 401
+    response = env.client.post("/api/login", json={"password": PASSWORD})
+    assert response.status_code == 429 and "set-cookie" not in response.headers
 
 
-def test_csrf_is_required(env):
-    client, _, sent, kube = env
-    login(client)
-    assert client.post("/restart").status_code == 403
-    assert client.post("/console", data={"command": "stop", "csrf": "bad"}).status_code == 403
-    assert sent == [] and kube.restarted == 0
+@pytest.mark.parametrize("content_type", ["text/plain", "application/x-www-form-urlencoded"])
+def test_login_takes_json_only(env, content_type):
+    """Other sites can send these types without permission, so they must not work."""
+    response = env.client.post("/api/login", content=f'{{"password": "{PASSWORD}"}}',
+                               headers={"Content-Type": content_type})
+    assert response.status_code == 422 and "set-cookie" not in response.headers
 
 
-def test_pages_render(env):
-    client = env[0]
-    login(client)
-    assert "Online" in client.get("/partial/status").text
-    assert "Steve" in client.get("/players").text
-    assert "server.properties" in client.get("/files").text
-    assert client.get("/console").status_code == 200
-    assert client.get("/partial/logs").headers["content-type"].startswith("text/plain")
+def test_errors_do_not_repeat_what_was_sent(env):
+    response = env.client.post("/api/login", json={"password": ["hunter2-hunter2"]})
+    assert response.status_code == 422 and "hunter2" not in response.text
 
 
-def test_console_shows_long_reply(env):
-    client = env[0]
-    token = login(client)
-    response = client.post("/console", data={"csrf": token, "command": "/list"})
-    assert response.status_code == 200 and "&gt; list" in response.text
-
+# --- request limits and headers ---
 
 def test_anonymous_upload_is_refused_early(env):
-    client, root, _, _ = env
-    response = client.post("/upload", files={"upload": ("x.jar", b"a" * 10000)},
-                           follow_redirects=False)
-    assert response.status_code == 303 and not (root / "x.jar").exists()
+    response = env.client.post("/api/files/upload", files={"upload": ("x.jar", b"a" * 10000)})
+    assert response.status_code == 401 and not (env.root / "x.jar").exists()
+
+
+def test_large_login_is_refused(env):
+    assert env.client.post("/api/login", json={"password": "a" * 5000}).status_code == 413
+
+
+def test_oversized_request_is_refused(tmp_path):
+    env = Env(tmp_path, max_upload=10)
+    response = env.login().post("/api/files/upload",
+                                files={"upload": ("x.jar", b"a" * (2 * 1024 * 1024))})
+    assert response.status_code == 413 and not (env.root / "x.jar").exists()
+
+
+@pytest.mark.parametrize("url", ["/api/login", "/api/files/upload"])
+def test_request_without_a_length_is_refused(env, url):
+    assert env.login().post(url, content=iter([b"x"])).status_code == 413
+
+
+@pytest.mark.parametrize("method, url", [("GET", "/"), ("GET", "/api/status"),
+                                         ("POST", "/api/restart"), ("GET", "/assets/app.js")])
+def test_security_headers(env, method, url):
+    headers = env.client.request(method, url, headers={"Origin": "https://evil.example"}).headers
+    assert headers["content-security-policy"] == (
+        "default-src 'self'; frame-ancestors 'none'; form-action 'self'")
+    assert headers["x-content-type-options"] == "nosniff"
+    assert headers["referrer-policy"] == "same-origin"
+    assert headers["cache-control"] == "no-store"
+    assert "access-control-allow-origin" not in headers
+
+
+# --- front end ---
+
+@pytest.mark.parametrize("url", UI_PATHS)
+def test_ui_paths_serve_the_app(env, url):
+    response = env.client.get(url)
+    assert response.status_code == 200 and "id=root" in response.text
+
+
+def test_assets_are_served(env):
+    assert env.client.get("/assets/app.js").text == "console.log(1)"
+
+
+@pytest.mark.parametrize("url", ["/api/unknown", "/api", "/nope", "/assets/../../secret.txt",
+                                 "/assets/%2e%2e/%2e%2e/secret.txt"])
+def test_unknown_paths_are_not_found(env, url):
+    response = env.client.get(url)
+    assert response.status_code == 404 and "outside" not in response.text
+
+
+def test_missing_build_is_reported(env, tmp_path):
+    app = create_app(env.settings, env.kube, env._rcon, dist=tmp_path / "absent")
+    assert TestClient(app).get("/").status_code == 404
+
+
+# --- features ---
+
+def test_status_logs_and_players(env):
+    client = env.login()
+    assert client.get("/api/status").json()["pods"][0]["name"] == "minecraft-abc"
+    logs = client.get("/api/logs")
+    assert logs.headers["content-type"].startswith("text/plain")
+    assert logs.text == "[Server] <script>alert(1)</script>"
+    assert client.get("/api/players").json() == {
+        "online": "ok", "error": None, "whitelist": ["Steve"], "ops": []}
+
+
+def test_players_page_works_without_console(env):
+    env.rcon_error = "Cannot reach the server console"
+    data = env.login().get("/api/players").json()
+    assert data["online"] is None and data["error"] == "Cannot reach the server console"
+    assert data["whitelist"] == ["Steve"]
+
+
+@pytest.mark.parametrize("method, url", [("GET", "/api/status"), ("GET", "/api/logs"),
+                                         ("POST", "/api/restart")])
+def test_kubernetes_errors_stay_private(env, method, url):
+    client = env.login()
+    env.kube.broken = True
+    response = client.request(method, url)
+    assert response.status_code == 502 and "cluster details" not in response.text
+
+
+def test_console(env):
+    client = env.login()
+    response = client.post("/api/console", json={"command": " /list "})
+    assert response.json() == {"output": "> list\nok"} and env.sent == ["list"]
+    assert client.post("/api/console", json={"command": " / "}).status_code == 400
+    env.rcon_error = "RCON password rejected"
+    response = client.post("/api/console", json={"command": "list"})
+    assert response.status_code == 502 and response.json()["detail"] == "RCON password rejected"
+
+
+@pytest.mark.parametrize("url, body", [
+    ("/api/console", b'{"command": "say \\ud800"}'),
+    ("/api/files/content", b'{"path": "server.properties", "content": "\\ud800"}'),
+])
+def test_invalid_text_is_not_a_crash(env, url, body):
+    # The real RCON client: it fails while encoding, before it opens a connection.
+    env.app = create_app(env.settings, env.kube, rcon.run, dist=env.dist)
+    env.client = TestClient(env.app)
+    response = env.login().post(url, content=body, headers={"Content-Type": "application/json"})
+    assert response.status_code in (400, 422)
+    assert (env.root / "server.properties").read_bytes() == b"motd=hi\r\n"
 
 
 def test_restart_saves_first(env):
-    client, _, sent, kube = env
-    token = login(client)
-    client.post("/restart", data={"csrf": token})
-    assert sent == ["save-all flush"] and kube.restarted == 1
+    response = env.login().post("/api/restart")
+    assert response.json() == {"message": "World saved. Restart requested."}
+    assert env.sent == ["save-all flush"] and env.kube.restarted == 1
 
 
-def test_player_names_are_validated(env):
-    client, _, sent, _ = env
-    token = login(client)
-    client.post("/players", data={"csrf": token, "action": "op", "name": "a b; stop"})
-    assert "op a b; stop" not in sent
-    client.post("/players", data={"csrf": token, "action": "whitelist-add", "name": "Alex_1"})
-    assert "whitelist add Alex_1" in sent
+def test_restart_without_console(env):
+    env.rcon_error = "down"
+    response = env.login().post("/api/restart")
+    assert "no manual save" in response.json()["message"] and env.kube.restarted == 1
+
+
+@pytest.mark.parametrize("action, name", [("op", "a b; stop"), ("op", ""), ("op", "x" * 17),
+                                          ("stop", "Alex"), ("op", "Alex\nstop")])
+def test_player_input_is_validated(env, action, name):
+    response = env.login().post("/api/players", json={"action": action, "name": name})
+    assert response.status_code == 400 and env.sent == []
+
+
+def test_player_action(env):
+    response = env.login().post("/api/players",
+                                json={"action": "whitelist-add", "name": " Alex_1 "})
+    assert response.json() == {"message": "ok"} and env.sent == ["whitelist add Alex_1"]
+
+
+def test_browse_read_and_download(env):
+    client = env.login()
+    (env.root / "mods").mkdir()
+    listing = client.get("/api/files").json()
+    assert listing["path"] == "" and listing["parent"] is None
+    assert listing["entries"][0]["name"] == "mods"
+    assert client.get("/api/files", params={"path": "mods"}).json()["parent"] == ""
+    assert client.get("/api/files/content", params={"path": "server.properties"}).json() == {
+        "path": "server.properties", "content": "motd=hi\r\n"}
+    download = client.get("/api/files/download", params={"path": "server.properties"})
+    assert download.content == b"motd=hi\r\n"
+    assert download.headers["content-disposition"].startswith("attachment")
+
+
+@pytest.mark.parametrize("url", ["/api/files", "/api/files/content", "/api/files/download"])
+def test_api_cannot_read_outside_data_dir(env, url):
+    response = env.login().get(url, params={"path": "../secret.txt"})
+    assert response.status_code == 400 and "outside the server folder" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("sent", [b"motd=new\r\n", b"motd=new\n"])
+def test_edit_keeps_line_endings(env, sent):
+    response = env.login().post("/api/files/content",
+                                json={"path": "server.properties", "content": sent.decode()})
+    assert response.status_code == 200
+    assert (env.root / "server.properties").read_bytes() == b"motd=new\r\n"
+
+
+def test_edit_cannot_create_files(env):
+    response = env.login().post("/api/files/content", json={"path": "new.txt", "content": "x"})
+    assert response.status_code == 400 and not (env.root / "new.txt").exists()
+
+
+def test_upload_and_trash(env):
+    client = env.login()
+    response = client.post("/api/files/upload", data={"path": ""},
+                           files={"upload": ("mod.jar", b"abc")})
+    assert response.status_code == 200 and (env.root / "mod.jar").read_bytes() == b"abc"
+    assert client.post("/api/files/trash", json={"path": "mod.jar"}).status_code == 200
+    assert not (env.root / "mod.jar").exists()
+    assert [p.read_bytes() for p in (env.root / ".panel-trash").rglob("mod.jar")] == [b"abc"]
+
+
+def test_trash_removes_the_link_not_its_target(env):
+    env.need_symlinks()
+    env.login().post("/api/files/trash", json={"path": "escape"})
+    assert (env.root.parent / "secret.txt").exists() and not (env.root / "escape").is_symlink()
 
 
 @pytest.mark.parametrize("path", ["../secret.txt", "escape/secret.txt", "a/../../secret.txt"])
 def test_cannot_leave_data_dir(env, path):
-    root = env[1]
-    files = Files(str(root))
+    if path.startswith("escape"):
+        env.need_symlinks()
+    files = Files(str(env.root))
     for call in (lambda: files.file(path), lambda: files.trash(path),
                  lambda: files.save(path, io.BytesIO(b"x"), 10)):
         with pytest.raises(FileError):
             call()
-    assert (root.parent / "secret.txt").read_text() == "outside"
+    assert (env.root.parent / "secret.txt").read_text() == "outside"
 
 
 def test_absolute_path_stays_inside(env):
     with pytest.raises(FileError):
-        Files(str(env[1])).file("/etc/passwd")
-
-
-def test_edit_upload_trash(env):
-    client, root, _, _ = env
-    token = login(client)
-    client.post("/edit", data={"csrf": token, "path": "server.properties", "content": "motd=new\r\n"})
-    assert (root / "server.properties").read_bytes() == b"motd=new\r\n"
-    client.post("/upload", data={"csrf": token, "path": ""}, files={"upload": ("mod.jar", b"abc")})
-    assert (root / "mod.jar").read_bytes() == b"abc"
-    client.post("/delete", data={"csrf": token, "path": "mod.jar"})
-    assert not (root / "mod.jar").exists()
-    assert [p.read_bytes() for p in (root / ".panel-trash").rglob("mod.jar")] == [b"abc"]
-    client.post("/delete", data={"csrf": token, "path": "escape"})
-    assert (root.parent / "secret.txt").exists() and not (root / "escape").is_symlink()
+        Files(str(env.root)).file("/etc/passwd")
 
 
 def test_upload_limit_leaves_nothing_behind(env):
-    files = Files(str(env[1]))
+    files = Files(str(env.root))
     with pytest.raises(FileError):
         files.upload("", "big.jar", io.BytesIO(b"x" * 20), 10)
-    assert not list(env[1].glob(".upload-*")) and not (env[1] / "big.jar").exists()
+    assert not list(env.root.glob(".upload-*")) and not (env.root / "big.jar").exists()
 
 
 def test_rcon_joins_split_replies():

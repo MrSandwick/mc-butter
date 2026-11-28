@@ -1,4 +1,4 @@
-"""Web routes."""
+"""JSON API under /api, plus the built React front end from the same origin."""
 import hmac
 import io
 import json
@@ -6,13 +6,14 @@ import logging
 import re
 import secrets
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import urlencode
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import rcon
@@ -20,7 +21,9 @@ from .config import Settings
 from .files import FileError, Files
 from .kube import Kube
 
-HERE = Path(__file__).parent
+DIST = Path(__file__).parent.parent / "frontend" / "dist"
+# Pages the React router knows. Each one gets index.html.
+UI_PATHS = ("/", "/login", "/console", "/players", "/files", "/edit")
 PLAYER = re.compile(r"[A-Za-z0-9_]{1,16}")
 PLAYER_ACTIONS = {
     "whitelist-add": "whitelist add {}",
@@ -32,32 +35,74 @@ PLAYER_ACTIONS = {
 log = logging.getLogger("uvicorn.error")
 
 
-class LoginRequired(Exception):
-    pass
+class Login(BaseModel):
+    password: str
 
 
-def create_app(settings: Settings | None = None, kube=None, run_rcon=rcon.run) -> FastAPI:
+class Command(BaseModel):
+    command: str
+
+
+class PlayerAction(BaseModel):
+    action: str
+    name: str
+
+
+class FileContent(BaseModel):
+    path: str
+    content: str
+
+
+class FilePath(BaseModel):
+    path: str
+
+
+@contextmanager
+def file_errors():
+    try:
+        yield
+    except (FileError, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+def require_login(request: Request) -> None:
+    if not request.session.get("user"):
+        raise HTTPException(401, "Log in first.")
+
+
+def create_app(settings: Settings | None = None, kube=None, run_rcon=rcon.run,
+               dist: Path = DIST) -> FastAPI:
     s = settings or Settings.from_env()
     kube = kube or Kube(s)
     files = Files(s.data_dir)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
-    templates = Jinja2Templates(directory=HERE / "templates")
+    public = APIRouter(prefix="/api")
+    private = APIRouter(prefix="/api", dependencies=[Depends(require_login)])
     failures: list[float] = []
 
+    def refusal(request: Request) -> tuple[int, str] | None:
+        """Checks for every request that can change something. Runs before the body is read."""
+        limit = 4096
+        if request.url.path != "/api/login":
+            if not request.session.get("user"):
+                return 401, "Log in first."
+            expected = request.session.get("csrf", "")
+            token = request.headers.get("x-csrf-token", "")
+            if not expected or not hmac.compare_digest(token.encode(), expected.encode()):
+                return 403, "Your session changed. Try again."
+            limit = s.max_upload + 1024 * 1024
+        length = request.headers.get("content-length", "")
+        if not length.isdecimal() or int(length) > limit:
+            return 413, "Request is too large."
+        return None
+
     @app.middleware("http")
-    async def security_headers(request: Request, call_next):
-        response = None
-        if request.method == "POST":
-            # Refuse before the body is read, so strangers cannot fill the disk.
-            logged_in = bool(request.session.get("user"))
-            limit = s.max_upload + 1024 * 1024 if logged_in else 4096
-            length = request.headers.get("content-length", "")
-            if not logged_in and request.url.path != "/login":
-                response = RedirectResponse("/login", status_code=303)
-            elif not length.isdigit() or int(length) > limit:
-                response = PlainTextResponse("Request is too large.", status_code=413)
-        response = response or await call_next(request)
+    async def security(request: Request, call_next):
+        refused = None if request.method in ("GET", "HEAD") else refusal(request)
+        if refused:
+            response = JSONResponse({"detail": refused[1]}, status_code=refused[0])
+        else:
+            response = await call_next(request)
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; frame-ancestors 'none'; form-action 'self'")
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -69,34 +114,14 @@ def create_app(settings: Settings | None = None, kube=None, run_rcon=rcon.run) -
                        https_only=s.cookie_secure, max_age=8 * 3600,
                        session_cookie="mc_panel")
 
-    @app.exception_handler(LoginRequired)
-    async def to_login(request: Request, _):
-        if request.headers.get("HX-Request"):
-            return PlainTextResponse("", headers={"HX-Redirect": "/login"})
-        return RedirectResponse("/login", status_code=303)
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request: Request, _exc: RequestValidationError):
+        # The default reply repeats what was sent, which could include the password.
+        return JSONResponse({"detail": "Invalid request."}, status_code=422)
 
-    def user(request: Request) -> None:
-        if not request.session.get("user"):
-            raise LoginRequired
-
-    def csrf(request: Request, token: str = Form("", alias="csrf")) -> None:
-        user(request)
-        expected = request.session.get("csrf", "")
-        if not expected or not hmac.compare_digest(token.encode(), expected.encode()):
-            raise HTTPException(403, "Form expired. Reload the page and try again.")
-
-    def page(request: Request, name: str, status: int = 200, **context):
-        context.setdefault("flash", request.session.pop("flash", None))
-        context["csrf"] = request.session.get("csrf", "")
-        context["logged_in"] = bool(request.session.get("user"))
-        return templates.TemplateResponse(request, name, context, status_code=status)
-
-    def back(request: Request, url: str, message: str):
-        request.session["flash"] = message[:400]  # cookie size is limited
-        return RedirectResponse(url, status_code=303)
-
-    def files_url(folder: str) -> str:
-        return "/files?" + urlencode({"path": folder})
+    @app.exception_handler(UnicodeError)
+    async def invalid_text(_request: Request, _exc: UnicodeError):
+        return JSONResponse({"detail": "Text contains invalid characters."}, status_code=400)
 
     def console_command(command: str) -> str:
         return run_rcon(s.rcon_host, s.rcon_port, s.rcon_password, command)
@@ -105,45 +130,44 @@ def create_app(settings: Settings | None = None, kube=None, run_rcon=rcon.run) -
     def healthz():
         return PlainTextResponse("ok")
 
-    @app.get("/login", response_class=HTMLResponse)
-    def login_form(request: Request):
-        return page(request, "login.html")
+    # --- session ---
+    @public.get("/session")
+    def session_info(request: Request):
+        logged_in = bool(request.session.get("user"))
+        return {"logged_in": logged_in,
+                "csrf": request.session.get("csrf", "") if logged_in else ""}
 
-    @app.post("/login")
-    def login(request: Request, password: str = Form(...)):
+    @public.post("/login")
+    def login(request: Request, body: Login):
         now = time.monotonic()
         failures[:] = [t for t in failures if now - t < 300]
         if len(failures) >= 5:
-            return page(request, "login.html", 429, flash="Too many attempts. Wait 5 minutes.")
-        if not hmac.compare_digest(password.encode(), s.password.encode()):
+            raise HTTPException(429, "Too many attempts. Wait 5 minutes.")
+        if not hmac.compare_digest(body.password.encode(), s.password.encode()):
             failures.append(now)
             log.warning("Failed panel login")
-            return page(request, "login.html", 401, flash="Wrong password.")
+            raise HTTPException(401, "Wrong password.")
+        token = secrets.token_urlsafe(32)
         request.session.clear()
-        request.session.update(user="admin", csrf=secrets.token_urlsafe(32))
-        return RedirectResponse("/", status_code=303)
+        request.session.update(user="admin", csrf=token)
+        return {"csrf": token}
 
-    @app.post("/logout", dependencies=[Depends(csrf)])
+    @private.post("/logout")
     def logout(request: Request):
         request.session.clear()
-        return RedirectResponse("/login", status_code=303)
+        return {"message": "Logged out."}
 
     # --- status and restart ---
-    @app.get("/", dependencies=[Depends(user)])
-    def home(request: Request):
-        return page(request, "status.html")
-
-    @app.get("/partial/status", dependencies=[Depends(user)])
-    def status_partial(request: Request):
+    @private.get("/status")
+    def status():
         try:
-            return page(request, "_status.html", status_data=kube.status(), error=None, flash="")
-        except Exception:
+            return kube.status()
+        except Exception as exc:
             log.exception("Status check failed")
-            return page(request, "_status.html", status_data=None,
-                        error="Cannot read status from Kubernetes.", flash="")
+            raise HTTPException(502, "Cannot read status from Kubernetes.") from exc
 
-    @app.post("/restart", dependencies=[Depends(csrf)])
-    def restart(request: Request):
+    @private.post("/restart")
+    def restart():
         try:
             try:
                 console_command("save-all flush")
@@ -151,38 +175,32 @@ def create_app(settings: Settings | None = None, kube=None, run_rcon=rcon.run) -
             except rcon.RconError:
                 note = "Console unreachable, so no manual save was made."
             kube.restart()
-        except Exception:
+        except Exception as exc:
             log.exception("Restart failed")
-            return back(request, "/", "Restart failed. Check the panel logs.")
+            raise HTTPException(502, "Restart failed. Check the panel logs.") from exc
         log.info("Server restart requested")
-        return back(request, "/", f"{note} Restart requested.")
+        return {"message": f"{note} Restart requested."}
 
     # --- console and logs ---
-    @app.get("/console", dependencies=[Depends(user)])
-    def console(request: Request):
-        return page(request, "console.html")
-
-    @app.get("/partial/logs", dependencies=[Depends(user)])
-    def logs_partial():
+    @private.get("/logs")
+    def logs():
         try:
             return PlainTextResponse(kube.logs())
-        except Exception:
+        except Exception as exc:
             log.exception("Reading logs failed")
-            return PlainTextResponse("Cannot read logs from Kubernetes.")
+            raise HTTPException(502, "Cannot read logs from Kubernetes.") from exc
 
-    @app.post("/console", dependencies=[Depends(csrf)])
-    def send_command(request: Request, command: str = Form(...)):
-        command = command.strip().removeprefix("/")
+    @private.post("/console")
+    def send_command(body: Command):
+        command = body.command.strip().removeprefix("/")
         if not command:
-            return back(request, "/console", "Type a command first.")
+            raise HTTPException(400, "Type a command first.")
         log.info("Console command: %r", command.split()[0])
         try:
             output = console_command(command)
         except rcon.RconError as exc:
-            return back(request, "/console", str(exc))
-        # Shown directly, because a reply can be too big for the session cookie.
-        return page(request, "console.html",
-                    output=f"> {command}\n{output or '(no output)'}")
+            raise HTTPException(502, str(exc)) from exc
+        return {"output": f"> {command}\n{output or '(no output)'}"}
 
     # --- players ---
     def json_names(filename: str) -> list[str]:
@@ -192,88 +210,86 @@ def create_app(settings: Settings | None = None, kube=None, run_rcon=rcon.run) -
         except (FileError, ValueError, KeyError, TypeError):
             return []
 
-    @app.get("/players", dependencies=[Depends(user)])
-    def players(request: Request):
+    @private.get("/players")
+    def players():
         try:
             online, error = console_command("list"), None
         except rcon.RconError as exc:
             online, error = None, str(exc)
-        return page(request, "players.html", online=online, error=error,
-                    whitelist=json_names("whitelist.json"), ops=json_names("ops.json"))
+        return {"online": online, "error": error,
+                "whitelist": json_names("whitelist.json"), "ops": json_names("ops.json")}
 
-    @app.post("/players", dependencies=[Depends(csrf)])
-    def player_action(request: Request, action: str = Form(...), name: str = Form(...)):
-        name = name.strip()
-        if action not in PLAYER_ACTIONS or not PLAYER.fullmatch(name):
-            return back(request, "/players", "Names are 1-16 letters, digits or underscores.")
+    @private.post("/players")
+    def player_action(body: PlayerAction):
+        name = body.name.strip()
+        if body.action not in PLAYER_ACTIONS or not PLAYER.fullmatch(name):
+            raise HTTPException(400, "Names are 1-16 letters, digits or underscores.")
         try:
-            result = console_command(PLAYER_ACTIONS[action].format(name))
+            result = console_command(PLAYER_ACTIONS[body.action].format(name))
         except rcon.RconError as exc:
-            result = str(exc)
-        log.info("Player action %s for %s", action, name)
-        return back(request, "/players", result or "Done.")
+            raise HTTPException(502, str(exc)) from exc
+        log.info("Player action %s for %s", body.action, name)
+        return {"message": result or "Done."}
 
     # --- files ---
-    @app.get("/files", dependencies=[Depends(user)])
-    def browse(request: Request, path: str = ""):
-        try:
+    @private.get("/files")
+    def browse(path: str = ""):
+        with file_errors():
             entries = files.listing(path)
             current = files.relative(files.resolve(path))
-        except (FileError, OSError) as exc:
-            return back(request, "/files", str(exc)) if path else page(
-                request, "files.html", entries=[], path="", parent=None, flash=str(exc))
         parent = current.rpartition("/")[0] if current else None
-        return page(request, "files.html", entries=entries, path=current, parent=parent)
+        return {"path": current, "parent": parent, "entries": entries}
 
-    @app.get("/download", dependencies=[Depends(user)])
-    def download(request: Request, path: str):
-        try:
+    @private.get("/files/download")
+    def download(path: str):
+        with file_errors():
             target = files.file(path)
-        except (FileError, OSError) as exc:
-            return back(request, "/files", str(exc))
         return FileResponse(target, filename=target.name, media_type="application/octet-stream")
 
-    @app.get("/edit", dependencies=[Depends(user)])
-    def edit(request: Request, path: str):
-        try:
+    @private.get("/files/content")
+    def read_content(path: str):
+        with file_errors():
             content = files.read_text(path, s.max_edit)
-        except (FileError, OSError) as exc:
-            return back(request, "/files", str(exc))
-        return page(request, "edit.html", path=path, content=content,
-                    parent=path.rpartition("/")[0])
+        return {"path": path, "content": content}
 
-    @app.post("/edit", dependencies=[Depends(csrf)])
-    def save(request: Request, path: str = Form(...), content: str = Form("")):
-        try:
-            original = files.read_text(path, s.max_edit)
-            # Browsers submit CRLF; keep the file's own line endings.
-            content = content.replace("\r\n", "\n")
+    @private.post("/files/content")
+    def save(body: FileContent):
+        with file_errors():
+            original = files.read_text(body.path, s.max_edit)
+            # The browser may send CRLF or LF; keep the file's own line endings.
+            content = body.content.replace("\r\n", "\n")
             if "\r\n" in original:
                 content = content.replace("\n", "\r\n")
-            files.save(path, io.BytesIO(content.encode()), s.max_edit)
-        except (FileError, OSError) as exc:
-            return back(request, "/files", str(exc))
-        log.info("File saved: %r", path)
-        return back(request, files_url(path.rpartition("/")[0]),
-                    "Saved. Restart the server if the change needs it.")
+            files.save(body.path, io.BytesIO(content.encode()), s.max_edit)
+        log.info("File saved: %r", body.path)
+        return {"message": "Saved. Restart the server if the change needs it."}
 
-    @app.post("/upload", dependencies=[Depends(csrf)])
-    def upload(request: Request, upload: UploadFile, path: str = Form("")):
-        try:
+    @private.post("/files/upload")
+    def upload(upload: UploadFile, path: str = Form("")):
+        with file_errors():
             files.upload(path, upload.filename or "", upload.file, s.max_upload)
-        except (FileError, OSError) as exc:
-            return back(request, files_url(path), str(exc))
         log.info("File uploaded to %r", path)
-        return back(request, files_url(path), "Uploaded.")
+        return {"message": "Uploaded."}
 
-    @app.post("/delete", dependencies=[Depends(csrf)])
-    def delete(request: Request, path: str = Form(...)):
-        folder = path.rpartition("/")[0]
-        try:
-            files.trash(path)
-        except (FileError, OSError) as exc:
-            return back(request, files_url(folder), str(exc))
-        log.info("Moved to trash: %r", path)
-        return back(request, files_url(folder), "Moved to .panel-trash.")
+    @private.post("/files/trash")
+    def trash(body: FilePath):
+        with file_errors():
+            files.trash(body.path)
+        log.info("Moved to trash: %r", body.path)
+        return {"message": "Moved to .panel-trash."}
+
+    app.include_router(public)
+    app.include_router(private)
+
+    # --- front end ---
+    def index():
+        page = dist / "index.html"
+        if not page.is_file():
+            raise HTTPException(404, "The front end is not built.")
+        return FileResponse(page, media_type="text/html")
+
+    for ui_path in UI_PATHS:
+        app.add_api_route(ui_path, index, methods=["GET"])
+    app.mount("/assets", StaticFiles(directory=dist / "assets", check_dir=False), name="assets")
 
     return app

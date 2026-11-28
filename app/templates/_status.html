@@ -1,6 +1,0 @@
-{% if error %}<p class="flash">{{ error }}</p>{% else %}
-<p class="big {{ 'up' if status_data.ready >= 1 else 'down' }}">{{ 'Online' if status_data.ready >= 1 else 'Not ready' }}</p>
-<p>{{ status_data.ready }} of {{ status_data.desired }} replicas ready</p>
-<table><tr><th>Pod</th><th>Phase</th><th>Ready</th><th>Restarts</th></tr>
-{% for p in status_data.pods %}<tr><td>{{ p.name }}</td><td>{{ p.phase }}</td><td>{{ 'yes' if p.ready else 'no' }}</td><td>{{ p.restarts }}</td></tr>{% endfor %}
-</table>{% endif %}
