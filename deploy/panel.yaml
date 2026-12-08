@@ -46,7 +46,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: panel
-          image: ghcr.io/mrsandwick/mc-butter:a54f18ebe0f1980b92fe06dc480bb68a23af0218
+          image: ghcr.io/mrsandwick/mc-butter:b006906223172ed79775ec8c0a48c38cc0f0769a
           ports: [{containerPort: 8000}]
           env:
             - name: PANEL_PASSWORD
