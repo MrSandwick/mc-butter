@@ -402,3 +402,32 @@ def test_rcon_joins_split_replies():
     threading.Thread(target=serve, daemon=True).start()
     assert rcon.run("127.0.0.1", server.getsockname()[1], "pw", "list") == "part one, part two"
     server.close()
+
+
+def _settings(tmp_path, env_password=""):
+    return Settings(password="correct-horse-battery", secret_key="k" * 40,
+                    data_dir=str(tmp_path), rcon_password=env_password)
+
+
+def test_rcon_password_comes_from_server_properties(tmp_path):
+    (tmp_path / "server.properties").write_text("motd=hi\nrcon.password=abc\\:def\\=1\n")
+    assert _settings(tmp_path, "from-env").current_rcon_password() == "abc:def=1"
+
+
+def test_rcon_password_falls_back_to_environment(tmp_path):
+    assert _settings(tmp_path, "from-env").current_rcon_password() == "from-env"
+    (tmp_path / "server.properties").write_text("motd=hi\nrcon.password=\n")
+    assert _settings(tmp_path, "from-env").current_rcon_password() == "from-env"
+
+
+def test_console_uses_current_password_on_every_call(tmp_path):
+    seen = []
+    app = create_app(_settings(tmp_path, "old"), FakeKube(),
+                     lambda h, p, pw, cmd: seen.append(pw) or "ok")
+    client = TestClient(app)
+    token = client.post("/api/login", json={"password": "correct-horse-battery"}).json()["csrf"]
+    (tmp_path / "server.properties").write_text("rcon.password=first\n")
+    client.post("/api/console", json={"command": "list"}, headers={"X-CSRF-Token": token})
+    (tmp_path / "server.properties").write_text("rcon.password=second\n")
+    client.post("/api/console", json={"command": "list"}, headers={"X-CSRF-Token": token})
+    assert seen == ["first", "second"]

@@ -1,6 +1,8 @@
 """Settings, read from environment variables."""
 import os
+import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 @dataclass
@@ -17,6 +19,23 @@ class Settings:
     cookie_secure: bool = False
     max_upload: int = 200 * 1024 * 1024
     max_edit: int = 512 * 1024
+
+    def current_rcon_password(self) -> str:
+        """The password the server is really using.
+
+        The server image can pick a new random RCON password on each start, so the
+        file on the shared volume is the source of truth. The environment variable
+        is only a fallback.
+        """
+        try:
+            text = (Path(self.data_dir) / "server.properties").read_text(encoding="utf-8")
+        except OSError:
+            return self.rcon_password
+        for line in text.splitlines():
+            if line.startswith("rcon.password="):
+                value = _unescape(line.split("=", 1)[1])
+                return value or self.rcon_password
+        return self.rcon_password
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -39,3 +58,13 @@ class Settings:
             pod_selector=env.get("MC_POD_SELECTOR", cls.pod_selector),
             cookie_secure=env.get("COOKIE_SECURE", "false").lower() == "true",
         )
+
+
+def _unescape(value: str) -> str:
+    """Undo Java .properties escaping (backslash and \\uXXXX sequences)."""
+    def one(match: re.Match) -> str:
+        code = match.group(1)
+        if code.startswith("u"):
+            return chr(int(code[1:], 16))
+        return {"t": "\t", "n": "\n", "r": "\r", "f": "\f"}.get(code, code)
+    return re.sub(r"\\(u[0-9a-fA-F]{4}|.)", one, value)

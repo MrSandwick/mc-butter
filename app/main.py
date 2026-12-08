@@ -124,7 +124,7 @@ def create_app(settings: Settings | None = None, kube=None, run_rcon=rcon.run,
         return JSONResponse({"detail": "Text contains invalid characters."}, status_code=400)
 
     def console_command(command: str) -> str:
-        return run_rcon(s.rcon_host, s.rcon_port, s.rcon_password, command)
+        return run_rcon(s.rcon_host, s.rcon_port, s.current_rcon_password(), command)
 
     @app.get("/healthz")
     def healthz():
