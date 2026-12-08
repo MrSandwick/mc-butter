@@ -1,0 +1,11 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-cloudflared-panel, namespace: minecraft}
+spec:
+  podSelector: {matchLabels: {app: mc-butter}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: cloudflared}}
+          podSelector: {matchLabels: {app: cloudflared}}
+      ports: [{port: 8000, protocol: TCP}]

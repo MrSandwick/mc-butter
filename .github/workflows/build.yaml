@@ -45,3 +45,25 @@ jobs:
           IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/mc-butter:${GITHUB_SHA}"
           docker build -t "$IMAGE" .
           docker push "$IMAGE"
+  deploy:
+    needs: [image]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: MrSandwick/homelab-gitops
+          ssh-key: ${{ secrets.GITOPS_DEPLOY_KEY }}
+          path: gitops
+      - name: Point the manifest at the new image
+        working-directory: gitops
+        run: |
+          FILE=apps/mc-butter/panel.yaml
+          sed -i "s|image: ghcr.io/mrsandwick/mc-butter:.*|image: ghcr.io/mrsandwick/mc-butter:${GITHUB_SHA}|" "$FILE"
+          grep -q "mc-butter:${GITHUB_SHA}" "$FILE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$FILE"
+          git diff --cached --quiet || git commit -m "mc-butter: deploy ${GITHUB_SHA::7}"
+          git push
