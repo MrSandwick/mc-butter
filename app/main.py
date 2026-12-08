@@ -112,7 +112,7 @@ def create_app(settings: Settings | None = None, kube=None, run_rcon=rcon.run,
 
     app.add_middleware(SessionMiddleware, secret_key=s.secret_key, same_site="strict",
                        https_only=s.cookie_secure, max_age=8 * 3600,
-                       session_cookie="mc_panel")
+                       session_cookie="mc_butter")
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_request: Request, _exc: RequestValidationError):

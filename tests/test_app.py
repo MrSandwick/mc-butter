@@ -146,13 +146,13 @@ def test_cookie_flags(tmp_path, secure):
     env = Env(tmp_path, cookie_secure=secure)
     cookie = env.client.post("/api/login", json={"password": PASSWORD}).headers["set-cookie"]
     flags = cookie.lower()
-    assert cookie.startswith("mc_panel=")
+    assert cookie.startswith("mc_butter=")
     assert "httponly" in flags and "samesite=strict" in flags and "max-age=28800" in flags
     assert ("secure" in flags) is secure
 
 
 def test_forged_cookie_is_ignored(env):
-    env.client.cookies.set("mc_panel", "eyJ1c2VyIjogImFkbWluIn0=.forged.signature")
+    env.client.cookies.set("mc_butter", "eyJ1c2VyIjogImFkbWluIn0=.forged.signature")
     assert env.client.get("/api/status").status_code == 401
 
 

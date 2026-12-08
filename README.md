@@ -68,7 +68,7 @@ Run on the control-plane node.
 3. Create the panel's secret. The password is typed, so it stays out of shell history:
 
        read -rsp 'Panel password (12+ characters): ' PW; echo
-       kubectl -n minecraft create secret generic mc-panel \
+       kubectl -n minecraft create secret generic mc-butter \
          --from-literal=password="$PW" \
          --from-literal=secret-key="$(openssl rand -hex 32)"
        unset PW
@@ -76,8 +76,8 @@ Run on the control-plane node.
 4. Apply and open:
 
        kubectl apply -f deploy/panel.yaml
-       kubectl -n minecraft rollout status deploy/mc-panel
-       kubectl -n minecraft port-forward svc/mc-panel 8000:8000
+       kubectl -n minecraft rollout status deploy/mc-butter
+       kubectl -n minecraft port-forward svc/mc-butter 8000:8000
 
    The panel is then at http://localhost:8000 **on that node**. From your PC, use an SSH tunnel
    and open the same address there:

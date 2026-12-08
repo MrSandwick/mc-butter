@@ -42,6 +42,6 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push
         run: |
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/mc-panel:${GITHUB_SHA}"
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/mc-butter:${GITHUB_SHA}"
           docker build -t "$IMAGE" .
           docker push "$IMAGE"

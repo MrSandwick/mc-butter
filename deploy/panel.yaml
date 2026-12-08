@@ -1,12 +1,12 @@
-# MC Panel, in the same namespace as the server so it can mount the same volume.
-# Replace <GITHUB_USER>, <TAG> and <RCON_SECRET> / <RCON_KEY> before applying (see README).
+# MC Butter, in the same namespace as the server so it can mount the same volume.
+# Replace <GITHUB_USER>, <TAG> before applying (see README).
 apiVersion: v1
 kind: ServiceAccount
-metadata: {name: mc-panel, namespace: minecraft}
+metadata: {name: mc-butter, namespace: minecraft}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
-metadata: {name: mc-panel, namespace: minecraft}
+metadata: {name: mc-butter, namespace: minecraft}
 rules:
   - apiGroups: [apps]
     resources: [deployments]
@@ -21,24 +21,24 @@ rules:
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
-metadata: {name: mc-panel, namespace: minecraft}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mc-panel}
+metadata: {name: mc-butter, namespace: minecraft}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mc-butter}
 subjects:
-  - {kind: ServiceAccount, name: mc-panel, namespace: minecraft}
+  - {kind: ServiceAccount, name: mc-butter, namespace: minecraft}
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: {name: mc-panel, namespace: minecraft}
+metadata: {name: mc-butter, namespace: minecraft}
 spec:
   replicas: 1
   strategy: {type: Recreate}
   selector:
-    matchLabels: {app: mc-panel}
+    matchLabels: {app: mc-butter}
   template:
     metadata:
-      labels: {app: mc-panel}
+      labels: {app: mc-butter}
     spec:
-      serviceAccountName: mc-panel
+      serviceAccountName: mc-butter
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000      # same IDs as the Minecraft server
@@ -46,15 +46,17 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: panel
-          image: ghcr.io/<GITHUB_USER>/mc-panel:<TAG>
+          image: ghcr.io/<GITHUB_USER>/mc-butter:<TAG>
           ports: [{containerPort: 8000}]
           env:
             - name: PANEL_PASSWORD
-              valueFrom: {secretKeyRef: {name: mc-panel, key: password}}
+              valueFrom: {secretKeyRef: {name: mc-butter, key: password}}
             - name: PANEL_SECRET_KEY
-              valueFrom: {secretKeyRef: {name: mc-panel, key: secret-key}}
+              valueFrom: {secretKeyRef: {name: mc-butter, key: secret-key}}
             - name: RCON_PASSWORD
-              valueFrom: {secretKeyRef: {name: <RCON_SECRET>, key: <RCON_KEY>}}
+              valueFrom: {secretKeyRef: {name: minecraft-rcon, key: rcon-password}}
+            - name: COOKIE_SECURE
+              value: "true"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -75,10 +77,10 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: mc-panel, namespace: minecraft}
+metadata: {name: mc-butter, namespace: minecraft}
 spec:
   type: ClusterIP
-  selector: {app: mc-panel}
+  selector: {app: mc-butter}
   ports: [{port: 8000, targetPort: 8000}]
 ---
 # Lets only the panel reach RCON on the server pod.
@@ -92,5 +94,5 @@ spec:
   ingress:
     - from:
         - podSelector:
-            matchLabels: {app: mc-panel}
+            matchLabels: {app: mc-butter}
       ports: [{port: 25575, protocol: TCP}]
