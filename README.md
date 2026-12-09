@@ -128,3 +128,7 @@ Run on the control-plane node.
   and it is never emptied automatically.
 - Uploads are limited to 200 MB; editing to UTF-8 files up to 512 KB.
 - The failed-login limit (5 in 5 minutes) is shared by everyone and resets on restart.
+
+## License
+
+[MIT](LICENSE)
