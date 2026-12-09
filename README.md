@@ -1,7 +1,36 @@
 # MC Butter
 
-A small web panel for a Minecraft server running on Kubernetes (`itzg/minecraft` chart).
-A React and TypeScript front end on a Python (FastAPI) JSON API.
+Run your Minecraft server from the browser instead of `kubectl`.
+
+MC Butter is a small web panel for a Minecraft server on Kubernetes (`itzg/minecraft` chart). Check and
+restart the server, run console commands, manage players and edit server files from one place. It is a
+React and TypeScript front end on a Python (FastAPI) JSON API.
+
+![Clicking through the panel's pages](docs/media/demo.webp)
+
+<table width="100%">
+  <tr>
+    <td width="50%" align="center"><img src="docs/media/status.png" width="100%" alt="Status page"><br><b>Status</b></td>
+    <td width="50%" align="center"><img src="docs/media/console.png" width="100%" alt="Console page"><br><b>Console</b></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><img src="docs/media/players.png" width="100%" alt="Players page"><br><b>Players</b></td>
+    <td width="50%" align="center"><img src="docs/media/files.png" width="100%" alt="Files page"><br><b>Files</b></td>
+  </tr>
+</table>
+
+<sub>Screenshots use sample data, not a live server.</sub>
+
+## What you can do
+
+| Page | Does | Uses |
+|---|---|---|
+| Status | Pod state, restart | Kubernetes API |
+| Console | Commands and the last 200 log lines | RCON, Kubernetes API |
+| Players | Whitelist, operators, kick | RCON, `whitelist.json`, `ops.json` |
+| Files | Browse, upload, edit, download, move to trash | The server's data volume |
+
+## How it is built
 
 | Part | Stack | Folder |
 |---|---|---|
@@ -11,13 +40,6 @@ A React and TypeScript front end on a Python (FastAPI) JSON API.
 | Delivery | Multi-stage Docker build, GitHub Actions, Kubernetes | `Dockerfile`, `deploy/` |
 
 FastAPI serves the API under `/api` and the built front end from the same origin, so there is no CORS.
-
-| Page | Does | Uses |
-|---|---|---|
-| Status | Pod state, restart | Kubernetes API |
-| Console | Commands and the last 200 log lines | RCON, Kubernetes API |
-| Players | Whitelist, operators, kick | RCON, `whitelist.json`, `ops.json` |
-| Files | Browse, upload, edit, download, move to trash | The server's data volume |
 
 ## Develop
 
@@ -61,7 +83,8 @@ Run on the control-plane node.
    Expected: Deployment `minecraft`, PVC `minecraft-datadir`, Service `minecraft-rcon`, pod label
    `app.kubernetes.io/name=minecraft`. Put the RCON secret's name and key into `deploy/panel.yaml`.
 
-2. Push this folder to a new GitHub repository. The workflow tests it and publishes the image.
+2. Fork this repository. On a push to `main`, the workflow tests it and publishes the image. Its
+   `deploy` job updates my GitOps repository, so remove or repoint that job in your fork.
    Put your user (lowercase) and the commit SHA into `deploy/panel.yaml`. A private package also
    needs an `imagePullSecrets` entry.
 
@@ -86,7 +109,9 @@ Run on the control-plane node.
 
 ## Security
 
-- Do not expose the panel to the internet. It has one shared password and no TLS of its own.
+- Do not expose the panel directly to the internet. It has one shared password and no TLS of its own.
+  I reach mine through a Cloudflare Tunnel behind Cloudflare Access
+  ([write-up](https://github.com/MrSandwick/homelab-doc/blob/main/server/SRV-30-MC-Butter-Panel.md)).
 - Anyone logged in can upload mods (code that runs in the server pod), read server files
   (including the RCON password in `server.properties`) and run any console command.
 - The session is a signed HttpOnly, SameSite=strict cookie, valid for 8 hours after login. Every
