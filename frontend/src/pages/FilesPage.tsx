@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useRef } from 'react'
 import { Link, Navigate, useSearchParams } from 'react-router'
 import { api, downloadUrl } from '../api/client'
+import { useSelection } from '../auth/servers'
 import type { Entry } from '../api/types'
 import { Notice, useFlash } from '../components/flash'
 import { Icon } from '../components/icons'
@@ -31,10 +32,11 @@ function useFileChanged() {
 function Breadcrumbs({ path }: { path: string }) {
   const parts = path ? path.split('/') : []
   const link = 'font-medium text-accent-ink hover:underline'
+  const { to } = useSelection()
   return (
     <p className="mb-4 flex flex-wrap items-center gap-x-2 text-sm wrap-anywhere">
       <Icon name="files" className="size-4 text-muted" />
-      <Link className={link} to="/files">
+      <Link className={link} to={to('/files')}>
         server
       </Link>
       {parts.map((part, index) => (
@@ -45,7 +47,7 @@ function Breadcrumbs({ path }: { path: string }) {
           {index === parts.length - 1 ? (
             <span aria-current="location">{part}</span>
           ) : (
-            <Link className={link} to={filesUrl(parts.slice(0, index + 1).join('/'))}>
+            <Link className={link} to={to(filesUrl(parts.slice(0, index + 1).join('/')))}>
               {part}
             </Link>
           )}
@@ -59,8 +61,9 @@ function UploadForm({ folder }: { folder: string }) {
   const flash = useFlash()
   const changed = useFileChanged()
   const input = useRef<HTMLInputElement>(null)
+  const { server } = useSelection()
   const upload = useMutation({
-    mutationFn: (file: File) => api.upload(folder, file),
+    mutationFn: (file: File) => api.upload(server, folder, file),
     onSuccess: ({ message }) => {
       flash(message)
       if (input.current) input.current.value = ''
@@ -99,9 +102,10 @@ function UploadForm({ folder }: { folder: string }) {
 
 function EntryRow({ entry }: { entry: Entry }) {
   const flash = useFlash()
+  const { server, to } = useSelection()
   const changed = useFileChanged()
   const trash = useMutation({
-    mutationFn: () => api.trash(entry.path),
+    mutationFn: () => api.trash(server, entry.path),
     onSuccess: ({ message }) => {
       flash(message)
       return changed()
@@ -118,7 +122,7 @@ function EntryRow({ entry }: { entry: Entry }) {
             className={`size-4 ${entry.is_dir ? 'text-accent-ink' : 'text-muted'}`}
           />
           {entry.is_dir ? (
-            <Link className="font-medium hover:underline" to={filesUrl(entry.path)}>
+            <Link className="font-medium hover:underline" to={to(filesUrl(entry.path))}>
               {entry.name}/
             </Link>
           ) : (
@@ -140,12 +144,12 @@ function EntryRow({ entry }: { entry: Entry }) {
         <div className="flex items-center justify-end gap-1 max-sm:[&:has(details[open])>a]:hidden">
           {!entry.is_dir && (
             <>
-              <Link className={action} to={editUrl(entry.path)} title="Edit">
+              <Link className={action} to={to(editUrl(entry.path))} title="Edit">
                 <Icon name="edit" />
                 <span className={actionLabel}>Edit</span>
               </Link>
               {/* A plain link: the browser streams the download to disk. */}
-              <a className={action} href={downloadUrl(entry.path)} title="Download">
+              <a className={action} href={downloadUrl(server, entry.path)} title="Download">
                 <Icon name="download" />
                 <span className={actionLabel}>Download</span>
               </a>
@@ -174,12 +178,17 @@ function EntryRow({ entry }: { entry: Entry }) {
 export function FilesPage() {
   const [params] = useSearchParams()
   const path = params.get('path') ?? ''
-  const listing = useQuery({ queryKey: ['files', path], queryFn: () => api.files(path), gcTime: 0 })
+  const { server, to } = useSelection()
+  const listing = useQuery({
+    queryKey: ['files', server, path],
+    queryFn: () => api.files(server, path),
+    gcTime: 0,
+  })
 
   // A folder that cannot be opened sends you back to the top with the reason.
   if (listing.isError && path) {
     return (
-      <Navigate to="/files" replace state={{ flash: listing.error.message, tone: 'error' }} />
+      <Navigate to={to('/files')} replace state={{ flash: listing.error.message, tone: 'error' }} />
     )
   }
 
@@ -212,7 +221,7 @@ export function FilesPage() {
                         <Icon name="up" className="size-4 text-muted" />
                         <Link
                           className="px-1 font-medium hover:underline"
-                          to={filesUrl(data.parent)}
+                          to={to(filesUrl(data.parent))}
                           title="Parent folder"
                         >
                           ..

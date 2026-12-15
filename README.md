@@ -1,10 +1,11 @@
 # MC Butter
 
-Run your Minecraft server from the browser instead of `kubectl`.
+Run your Minecraft servers from the browser instead of `kubectl`.
 
-MC Butter is a small web panel for a Minecraft server on Kubernetes (`itzg/minecraft` chart). Check and
-restart the server, run console commands, manage players and edit server files from one place. It is a
-React and TypeScript front end on a Python (FastAPI) JSON API.
+MC Butter is a small web panel for Minecraft servers on Kubernetes (`itzg/minecraft` chart). Check and
+restart a server, run console commands, manage players and edit server files from one place. It is a
+React and TypeScript front end on a Python (FastAPI) JSON API. A separate public page shows visitors
+which servers are up and how to join.
 
 ![Clicking through the panel's pages](docs/media/demo.webp)
 
@@ -29,6 +30,53 @@ React and TypeScript front end on a Python (FastAPI) JSON API.
 | Console | Commands and the last 200 log lines | RCON, Kubernetes API |
 | Players | Whitelist, operators, kick | RCON, `whitelist.json`, `ops.json` |
 | Files | Browse, upload, edit, download, move to trash | The server's data volume |
+| Guest (`/guest`) | Public, read-only: up or down, version, players, mods, address | Server List Ping, mod jars |
+
+## Servers
+
+With nothing configured, the panel manages one server described by environment variables (`DATA_DIR`,
+`RCON_HOST`, `RCON_PORT`, `RCON_PASSWORD`, `MC_DEPLOYMENT`, `MC_POD_SELECTOR`). For more than one,
+set `SERVERS_FILE` to a JSON file; those variables are then ignored. The first entry is the default.
+
+```json
+{"servers": [{
+  "name": "minecraft-fabric", "label": "Modded (Fabric)", "type": "fabric",
+  "address": "mc.example.com:25566", "data_dir": "/data-fabric",
+  "rcon_host": "minecraft-fabric-rcon", "rcon_port": 25575,
+  "deployment": "minecraft-fabric", "pod_selector": "app=minecraft-fabric",
+  "service": {"host": "minecraft-fabric", "port": 25565},
+  "hidden_mods": ["easyauth"], "show_player_names": false
+}]}
+```
+
+| Key | Meaning |
+|---|---|
+| `name` | Used in URLs and API calls (`?server=name`): lowercase letters, digits, hyphens |
+| `label`, `type`, `address` | Shown to people; `type` is `paper`, `fabric` or `vanilla` |
+| `data_dir` | Where this server's volume is mounted in the panel |
+| `rcon_host`, `rcon_port` | RCON Service; the password comes from `server.properties` in `data_dir` |
+| `deployment`, `pod_selector` | What Status, Restart and the log use |
+| `service` | Game port Service, pinged by the guest page |
+| `hidden_mods` | Optional: mod ids or names the guest page leaves out |
+| `show_player_names` | Optional, off by default: list who is online on the guest page |
+
+The file is checked at start: a missing or unknown key, or two servers sharing a name, folder,
+deployment, selector or address, stops the panel. It is read once, so restart after a change. In the
+browser the chosen server is kept in the URL, not in web storage.
+
+## Guest page
+
+The same image with `GUEST_ONLY=true` serves only `/guest`, `/assets`, `/healthz` and
+`/api/public/servers` (`/` redirects to `/guest`; everything else is 404). It has no login, no admin
+routes and no Kubernetes access, and needs no password or secret key. In `deploy/panel.yaml` it is the
+separate `mc-butter-guest` Deployment, which mounts only the Fabric server's `mods` folder, read-only.
+
+- Publish it under its own hostname (for example `status.example.com` to
+  `http://mc-butter-guest.minecraft.svc.cluster.local:8000`), **without** Cloudflare Access. Keep the
+  panel's hostname behind Access.
+- Answers are cached (pings 12 s, mod lists 5 min), so visitors cannot hammer the servers or the disk.
+  A Cloudflare rate-limiting rule on the hostname is a sensible extra.
+- The mod list comes from `fabric.mod.json` in each jar of `mods/`. Paper plugins are not listed.
 
 ## How it is built
 
@@ -53,6 +101,9 @@ API (it needs a kubeconfig and a reachable RCON port for the pages that use them
     export DATA_DIR=/path/to/a/test/folder
     uvicorn app.main:create_app --factory --reload
 
+Add `export SERVERS_FILE=servers.json` to try several servers, or run `GUEST_ONLY=true` with it to see
+exactly what the public hostname serves.
+
 Front end, at http://localhost:5173 (it forwards `/api` to port 8000):
 
     cd frontend
@@ -68,7 +119,7 @@ Front end, at http://localhost:5173 (it forwards `/api` to port 8000):
     npm test
     npm run build
 
-On Windows without Developer Mode, the two symlink tests are skipped. CI runs them on Linux.
+On Windows without Developer Mode, the symlink tests are skipped. CI runs them on Linux.
 
 ## Deploy
 
@@ -76,12 +127,14 @@ Run on the control-plane node.
 
 1. Check the names the manifest assumes:
 
-       kubectl -n minecraft get deploy,pvc,secret,svc
+       kubectl -n minecraft get deploy,pvc,svc
        kubectl -n minecraft get pods --show-labels
-       kubectl -n minecraft describe secret <the RCON secret>
 
-   Expected: Deployment `minecraft`, PVC `minecraft-datadir`, Service `minecraft-rcon`, pod label
-   `app.kubernetes.io/name=minecraft`. Put the RCON secret's name and key into `deploy/panel.yaml`.
+   Expected for each of the releases `minecraft` and `minecraft-fabric`: a Deployment and game Service
+   of that name, PVC `<release>-datadir`, Service `<release>-rcon` and pod label `app=<release>`.
+   **Both servers must exist first**, or the panel pod waits for the missing volume. For one server,
+   remove the second entry, its volume and mounts, its name in the Role, and the guest's volume.
+   Set your public addresses in the `mc-butter-servers` ConfigMap.
 
 2. Fork this repository. On a push to `main`, the workflow tests it and publishes the image. Its
    `deploy` job updates my GitOps repository, so remove or repoint that job in your fork.
@@ -109,9 +162,10 @@ Run on the control-plane node.
 
 ## Security
 
-- Do not expose the panel directly to the internet. It has one shared password and no TLS of its own.
+- Do not expose the panel directly to the internet. Only the separate guest Deployment is meant to be public. It has one shared password and no TLS of its own.
   I reach mine through a Cloudflare Tunnel behind Cloudflare Access
   ([write-up](https://github.com/MrSandwick/homelab-doc/blob/main/server/SRV-30-MC-Butter-Panel.md)).
+- The guest page tells anyone the server names, versions, mods, player counts and join addresses.
 - Anyone logged in can upload mods (code that runs in the server pod), read server files
   (including the RCON password in `server.properties`) and run any console command.
 - The session is a signed HttpOnly, SameSite=strict cookie, valid for 8 hours after login. Every
@@ -126,6 +180,9 @@ Run on the control-plane node.
 
 - Back up the world before editing files. "Trash" is a folder on the same volume, not a backup,
   and it is never emptied automatically.
+- The data volumes are `local-path` (one node each), so the panel and guest pods must run on the same
+  node as every server pod. With a single worker that is automatic; a second worker would need the
+  servers pinned together.
 - Uploads are limited to 200 MB; editing to UTF-8 files up to 512 KB.
 - The failed-login limit (5 in 5 minutes) is shared by everyone and resets on restart.
 

@@ -3,14 +3,15 @@ from datetime import datetime, timezone
 
 from kubernetes import client, config
 
-from .config import Settings
+from .config import Server
 
 TIMEOUT = 10
 
 
 class Kube:
-    def __init__(self, settings: Settings):
-        self.s = settings
+    def __init__(self, namespace: str, server: Server):
+        self.namespace = namespace
+        self.server = server
         self._loaded = False
 
     def _load(self) -> None:
@@ -24,14 +25,14 @@ class Kube:
     def _pods(self):
         self._load()
         pods = client.CoreV1Api().list_namespaced_pod(
-            self.s.namespace, label_selector=self.s.pod_selector, _request_timeout=TIMEOUT
+            self.namespace, label_selector=self.server.pod_selector, _request_timeout=TIMEOUT
         ).items
         return sorted(pods, key=lambda p: p.metadata.creation_timestamp, reverse=True)
 
     def status(self) -> dict:
         self._load()
         dep = client.AppsV1Api().read_namespaced_deployment(
-            self.s.deployment, self.s.namespace, _request_timeout=TIMEOUT
+            self.server.deployment, self.namespace, _request_timeout=TIMEOUT
         )
         pods = []
         for pod in self._pods():
@@ -55,7 +56,7 @@ class Kube:
         body = {"spec": {"template": {"metadata": {"annotations": {
             "kubectl.kubernetes.io/restartedAt": now}}}}}
         client.AppsV1Api().patch_namespaced_deployment(
-            self.s.deployment, self.s.namespace, body, _request_timeout=TIMEOUT
+            self.server.deployment, self.namespace, body, _request_timeout=TIMEOUT
         )
 
     def logs(self, lines: int = 200) -> str:
@@ -63,6 +64,6 @@ class Kube:
         if not pods:
             return "No server pod found."
         return client.CoreV1Api().read_namespaced_pod_log(
-            pods[0].metadata.name, self.s.namespace, tail_lines=lines,
+            pods[0].metadata.name, self.namespace, tail_lines=lines,
             _request_timeout=TIMEOUT,
         )
