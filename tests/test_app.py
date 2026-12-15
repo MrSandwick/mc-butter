@@ -63,7 +63,7 @@ class Env:
         self.kube = FakeKube()
         self.settings = Settings(password=PASSWORD, secret_key="k" * 40,
                                  data_dir=str(self.root), **settings)
-        self.app = create_app(self.settings, self.kube, self._rcon, dist=self.dist)
+        self.app = create_app(self.settings, lambda server: self.kube, self._rcon, dist=self.dist)
         self.client = TestClient(self.app)
 
     def _rcon(self, host, port, password, command):
@@ -231,7 +231,7 @@ def test_unknown_paths_are_not_found(env, url):
 
 
 def test_missing_build_is_reported(env, tmp_path):
-    app = create_app(env.settings, env.kube, env._rcon, dist=tmp_path / "absent")
+    app = create_app(env.settings, lambda server: env.kube, env._rcon, dist=tmp_path / "absent")
     assert TestClient(app).get("/").status_code == 404
 
 
@@ -279,7 +279,7 @@ def test_console(env):
 ])
 def test_invalid_text_is_not_a_crash(env, url, body):
     # The real RCON client: it fails while encoding, before it opens a connection.
-    env.app = create_app(env.settings, env.kube, rcon.run, dist=env.dist)
+    env.app = create_app(env.settings, lambda server: env.kube, rcon.run, dist=env.dist)
     env.client = TestClient(env.app)
     response = env.login().post(url, content=body, headers={"Content-Type": "application/json"})
     assert response.status_code in (400, 422)
@@ -411,18 +411,18 @@ def _settings(tmp_path, env_password=""):
 
 def test_rcon_password_comes_from_server_properties(tmp_path):
     (tmp_path / "server.properties").write_text("motd=hi\nrcon.password=abc\\:def\\=1\n")
-    assert _settings(tmp_path, "from-env").current_rcon_password() == "abc:def=1"
+    assert _settings(tmp_path, "from-env").servers[0].current_rcon_password() == "abc:def=1"
 
 
 def test_rcon_password_falls_back_to_environment(tmp_path):
-    assert _settings(tmp_path, "from-env").current_rcon_password() == "from-env"
+    assert _settings(tmp_path, "from-env").servers[0].current_rcon_password() == "from-env"
     (tmp_path / "server.properties").write_text("motd=hi\nrcon.password=\n")
-    assert _settings(tmp_path, "from-env").current_rcon_password() == "from-env"
+    assert _settings(tmp_path, "from-env").servers[0].current_rcon_password() == "from-env"
 
 
 def test_console_uses_current_password_on_every_call(tmp_path):
     seen = []
-    app = create_app(_settings(tmp_path, "old"), FakeKube(),
+    app = create_app(_settings(tmp_path, "old"), lambda server: FakeKube(),
                      lambda h, p, pw, cmd: seen.append(pw) or "ok")
     client = TestClient(app)
     token = client.post("/api/login", json={"password": "correct-horse-battery"}).json()["csrf"]

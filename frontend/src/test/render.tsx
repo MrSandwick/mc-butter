@@ -28,11 +28,16 @@ export const STATUS = {
 }
 
 /** Replace fetch with canned replies, keyed like "GET /api/status". */
+export const ONE_SERVER = {
+  servers: [{ name: 'minecraft', label: 'Minecraft', type: 'paper' }],
+}
+
 export function fakeApi(routes: Record<string, Reply> = {}) {
   const calls: Call[] = []
   const all: Record<string, Reply> = {
     'GET /api/session': () => json({ logged_in: true, csrf: TOKEN }),
     'GET /api/status': () => json(STATUS),
+    'GET /api/servers': () => json(ONE_SERVER),
     ...routes,
   }
   vi.stubGlobal('fetch', async (input: string, init: RequestInit = {}) => {

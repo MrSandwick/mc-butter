@@ -4,6 +4,8 @@ import type {
   Message,
   PlayerAction,
   Players,
+  PublicServer,
+  ServerInfo,
   ServerStatus,
   Session,
 } from './types'
@@ -65,28 +67,43 @@ async function post<T = Message>(path: string, body?: object): Promise<T> {
   return (await request(path, init)).json() as Promise<T>
 }
 
-const withPath = (url: string, path: string) => `${url}?${new URLSearchParams({ path })}`
+/**
+ * Add the query. `server` is '' when there is only one server, and is then left out.
+ * Every call about a server takes it as its first argument, so none can be forgotten.
+ */
+function query(url: string, server: string, params: Record<string, string> = {}): string {
+  const search = new URLSearchParams(params)
+  if (server) search.set('server', server)
+  return search.size ? `${url}?${search}` : url
+}
 
-export const downloadUrl = (path: string) => `/api${withPath('/files/download', path)}`
+export const downloadUrl = (server: string, path: string) =>
+  `/api${query('/files/download', server, { path })}`
 
 export const api = {
   session: () => get<Session>('/session'),
   login: (password: string) => post<{ csrf: string }>('/login', { password }),
   logout: () => post('/logout'),
-  status: () => get<ServerStatus>('/status'),
-  restart: () => post('/restart'),
-  logs: async () => (await request('/logs')).text(),
-  command: (command: string) => post<{ output: string }>('/console', { command }),
-  players: () => get<Players>('/players'),
-  playerAction: (action: PlayerAction, name: string) => post('/players', { action, name }),
-  files: (path: string) => get<Listing>(withPath('/files', path)),
-  fileContent: (path: string) => get<FileContent>(withPath('/files/content', path)),
-  saveFile: (path: string, content: string) => post('/files/content', { path, content }),
-  upload: (path: string, file: File) => {
+  servers: () => get<{ servers: ServerInfo[] }>('/servers'),
+  publicServers: () => get<{ servers: PublicServer[] }>('/public/servers'),
+  status: (server: string) => get<ServerStatus>(query('/status', server)),
+  restart: (server: string) => post(query('/restart', server)),
+  logs: async (server: string) => (await request(query('/logs', server))).text(),
+  command: (server: string, command: string) =>
+    post<{ output: string }>(query('/console', server), { command }),
+  players: (server: string) => get<Players>(query('/players', server)),
+  playerAction: (server: string, action: PlayerAction, name: string) =>
+    post(query('/players', server), { action, name }),
+  files: (server: string, path: string) => get<Listing>(query('/files', server, { path })),
+  fileContent: (server: string, path: string) =>
+    get<FileContent>(query('/files/content', server, { path })),
+  saveFile: (server: string, path: string, content: string) =>
+    post(query('/files/content', server), { path, content }),
+  upload: (server: string, path: string, file: File) => {
     const form = new FormData()
     form.set('path', path)
     form.set('upload', file)
-    return post('/files/upload', form)
+    return post(query('/files/upload', server), form)
   },
-  trash: (path: string) => post('/files/trash', { path }),
+  trash: (server: string, path: string) => post(query('/files/trash', server), { path }),
 }

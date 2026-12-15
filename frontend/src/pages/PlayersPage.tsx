@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { api } from '../api/client'
+import { useSelection } from '../auth/servers'
 import type { PlayerAction } from '../api/types'
 import { Notice, useFlash } from '../components/flash'
 import { Icon } from '../components/icons'
@@ -45,9 +46,10 @@ function ActionForm() {
   const client = useQueryClient()
   const flash = useFlash()
   const [name, setName] = useState('')
+  const { server } = useSelection()
   const [action, setAction] = useState<PlayerAction>('whitelist-add')
   const apply = useMutation({
-    mutationFn: () => api.playerAction(action, name),
+    mutationFn: () => api.playerAction(server, action, name),
     onSuccess: ({ message }) => {
       flash(message)
       setName('')
@@ -94,7 +96,12 @@ function ActionForm() {
 }
 
 export function PlayersPage() {
-  const players = useQuery({ queryKey: ['players'], queryFn: api.players, gcTime: 0 })
+  const { server } = useSelection()
+  const players = useQuery({
+    queryKey: ['players', server],
+    queryFn: () => api.players(server),
+    gcTime: 0,
+  })
   const failure = players.data?.error ?? (players.isError ? players.error.message : null)
   return (
     <>

@@ -5,6 +5,24 @@ export interface Session {
   csrf: string
 }
 
+export interface ServerInfo {
+  name: string
+  label: string
+  type: 'paper' | 'fabric' | 'vanilla'
+}
+
+export interface PublicServer {
+  name: string
+  type: ServerInfo['type']
+  address: string
+  modded: boolean
+  mods: { name: string; version: string }[]
+  online: boolean
+  version: string | null
+  motd: string | null
+  players: { online: number; max: number; names: string[] } | null
+}
+
 export interface Pod {
   name: string
   phase: string

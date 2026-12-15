@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { api } from '../api/client'
+import { useSelection } from '../auth/servers'
 import type { ServerStatus } from '../api/types'
 import { Notice, useFlash } from '../components/flash'
 import { Icon } from '../components/icons'
@@ -95,8 +96,9 @@ function RestartForm() {
   const client = useQueryClient()
   const flash = useFlash()
   const [confirmed, setConfirmed] = useState(false)
+  const { server } = useSelection()
   const restart = useMutation({
-    mutationFn: api.restart,
+    mutationFn: () => api.restart(server),
     onSuccess: ({ message }) => {
       flash(message)
       return client.invalidateQueries({ queryKey: ['status'] })
@@ -138,7 +140,12 @@ function RestartForm() {
 }
 
 export function StatusPage() {
-  const status = useQuery({ queryKey: ['status'], queryFn: api.status, refetchInterval: 5000 })
+  const { server } = useSelection()
+  const status = useQuery({
+    queryKey: ['status', server],
+    queryFn: () => api.status(server),
+    refetchInterval: 5000,
+  })
   return (
     <>
       <PageHeader title="Server status" description="Refreshes every 5 seconds." />

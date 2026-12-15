@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { api } from '../api/client'
+import { useSelection } from '../auth/servers'
 import { useFlash } from '../components/flash'
 import { Button, field, PageHeader, SectionTitle, terminal } from '../components/ui'
 
@@ -11,7 +12,12 @@ function lineColour(line: string) {
 }
 
 function ServerLog() {
-  const logs = useQuery({ queryKey: ['logs'], queryFn: api.logs, refetchInterval: 5000 })
+  const { server } = useSelection()
+  const logs = useQuery({
+    queryKey: ['logs', server],
+    queryFn: () => api.logs(server),
+    refetchInterval: 5000,
+  })
   const text = logs.isError ? logs.error.message : (logs.data ?? 'Loading…')
   // Every line is rendered as React text, so markup in the log stays harmless.
   return (
@@ -29,8 +35,9 @@ function ServerLog() {
 export function ConsolePage() {
   const flash = useFlash()
   const [command, setCommand] = useState('')
+  const { server } = useSelection()
   const send = useMutation({
-    mutationFn: api.command,
+    mutationFn: (text: string) => api.command(server, text),
     onSuccess: () => setCommand(''),
     onError: (error) => flash(error.message, 'error'),
   })

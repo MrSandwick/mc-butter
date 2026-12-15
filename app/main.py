@@ -7,23 +7,26 @@ import re
 import secrets
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import rcon
-from .config import Settings
+from . import mods, rcon, slp
+from .config import Server, Settings
 from .files import FileError, Files
 from .kube import Kube
+from .public import public_router
 
 DIST = Path(__file__).parent.parent / "frontend" / "dist"
 # Pages the React router knows. Each one gets index.html.
-UI_PATHS = ("/", "/login", "/console", "/players", "/files", "/edit")
+UI_PATHS = ("/", "/login", "/console", "/players", "/files", "/edit", "/guest")
 PLAYER = re.compile(r"[A-Za-z0-9_]{1,16}")
 PLAYER_ACTIONS = {
     "whitelist-add": "whitelist add {}",
@@ -65,20 +68,90 @@ def file_errors():
         raise HTTPException(400, str(exc)) from exc
 
 
+@dataclass
+class Target:
+    """The one server a request is about, with everything it may touch."""
+
+    server: Server
+    kube: Kube
+    files: Files
+
+
+def base_app() -> FastAPI:
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.get("/healthz")
+    async def healthz():
+        return PlainTextResponse("ok")
+
+    return app
+
+
+def secure(response):
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; frame-ancestors 'none'; form-action 'self'")
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def front_end(app: FastAPI, dist: Path, paths: tuple[str, ...]) -> None:
+    def index():
+        page = dist / "index.html"
+        if not page.is_file():
+            raise HTTPException(404, "The front end is not built.")
+        return FileResponse(page, media_type="text/html")
+
+    for ui_path in paths:
+        app.add_api_route(ui_path, index, methods=["GET"])
+    app.mount("/assets", StaticFiles(directory=dist / "assets", check_dir=False), name="assets")
+
+
+def create_guest_app(s: Settings, ping, scan, dist: Path) -> FastAPI:
+    """The public page alone: no sessions, and no admin route exists to be found."""
+    app = base_app()
+
+    @app.middleware("http")
+    async def security(request: Request, call_next):
+        return secure(await call_next(request))
+
+    app.include_router(public_router(s.servers, ping, scan))
+
+    @app.get("/")
+    def home():
+        return RedirectResponse("/guest")
+
+    front_end(app, dist, ("/guest",))
+    return app
+
+
 def require_login(request: Request) -> None:
     if not request.session.get("user"):
         raise HTTPException(401, "Log in first.")
 
 
-def create_app(settings: Settings | None = None, kube=None, run_rcon=rcon.run,
-               dist: Path = DIST) -> FastAPI:
+def create_app(settings: Settings | None = None, make_kube=None, run_rcon=rcon.run,
+               dist: Path = DIST, ping=slp.ping, scan=mods.scan) -> FastAPI:
     s = settings or Settings.from_env()
-    kube = kube or Kube(s)
-    files = Files(s.data_dir)
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    if s.guest_only:
+        return create_guest_app(s, ping, scan, dist)
+    make_kube = make_kube or (lambda server: Kube(s.namespace, server))
+    targets = {server.name: Target(server, make_kube(server), Files(server.data_dir))
+               for server in s.servers}
+    app = base_app()
     public = APIRouter(prefix="/api")
     private = APIRouter(prefix="/api", dependencies=[Depends(require_login)])
     failures: list[float] = []
+
+    def selected(server: str | None = None) -> Target:
+        """`?server=<name>`, or the first server when it is left out."""
+        target = targets.get(s.servers[0].name if server is None else server)
+        if target is None:
+            raise HTTPException(404, "Unknown server.")
+        return target
+
+    Selected = Annotated[Target, Depends(selected)]
 
     def refusal(request: Request) -> tuple[int, str] | None:
         """Checks for every request that can change something. Runs before the body is read."""
@@ -103,12 +176,7 @@ def create_app(settings: Settings | None = None, kube=None, run_rcon=rcon.run,
             response = JSONResponse({"detail": refused[1]}, status_code=refused[0])
         else:
             response = await call_next(request)
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; frame-ancestors 'none'; form-action 'self'")
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "same-origin"
-        response.headers["Cache-Control"] = "no-store"
-        return response
+        return secure(response)
 
     app.add_middleware(SessionMiddleware, secret_key=s.secret_key, same_site="strict",
                        https_only=s.cookie_secure, max_age=8 * 3600,
@@ -123,12 +191,10 @@ def create_app(settings: Settings | None = None, kube=None, run_rcon=rcon.run,
     async def invalid_text(_request: Request, _exc: UnicodeError):
         return JSONResponse({"detail": "Text contains invalid characters."}, status_code=400)
 
-    def console_command(command: str) -> str:
-        return run_rcon(s.rcon_host, s.rcon_port, s.current_rcon_password(), command)
-
-    @app.get("/healthz")
-    def healthz():
-        return PlainTextResponse("ok")
+    def console_command(target: Target, command: str) -> str:
+        server = target.server
+        return run_rcon(server.rcon_host, server.rcon_port, server.current_rcon_password(),
+                        command)
 
     # --- session ---
     @public.get("/session")
@@ -157,53 +223,58 @@ def create_app(settings: Settings | None = None, kube=None, run_rcon=rcon.run,
         request.session.clear()
         return {"message": "Logged out."}
 
+    @private.get("/servers")
+    def servers():
+        return {"servers": [{"name": v.name, "label": v.label, "type": v.type}
+                            for v in s.servers]}
+
     # --- status and restart ---
     @private.get("/status")
-    def status():
+    def status(target: Selected):
         try:
-            return kube.status()
+            return target.kube.status()
         except Exception as exc:
             log.exception("Status check failed")
             raise HTTPException(502, "Cannot read status from Kubernetes.") from exc
 
     @private.post("/restart")
-    def restart():
+    def restart(target: Selected):
         try:
             try:
-                console_command("save-all flush")
+                console_command(target, "save-all flush")
                 note = "World saved."
             except rcon.RconError:
                 note = "Console unreachable, so no manual save was made."
-            kube.restart()
+            target.kube.restart()
         except Exception as exc:
             log.exception("Restart failed")
             raise HTTPException(502, "Restart failed. Check the panel logs.") from exc
-        log.info("Server restart requested")
+        log.info("Restart requested for %s", target.server.name)
         return {"message": f"{note} Restart requested."}
 
     # --- console and logs ---
     @private.get("/logs")
-    def logs():
+    def logs(target: Selected):
         try:
-            return PlainTextResponse(kube.logs())
+            return PlainTextResponse(target.kube.logs())
         except Exception as exc:
             log.exception("Reading logs failed")
             raise HTTPException(502, "Cannot read logs from Kubernetes.") from exc
 
     @private.post("/console")
-    def send_command(body: Command):
+    def send_command(body: Command, target: Selected):
         command = body.command.strip().removeprefix("/")
         if not command:
             raise HTTPException(400, "Type a command first.")
-        log.info("Console command: %r", command.split()[0])
+        log.info("Console command on %s: %r", target.server.name, command.split()[0])
         try:
-            output = console_command(command)
+            output = console_command(target, command)
         except rcon.RconError as exc:
             raise HTTPException(502, str(exc)) from exc
         return {"output": f"> {command}\n{output or '(no output)'}"}
 
     # --- players ---
-    def json_names(filename: str) -> list[str]:
+    def json_names(files: Files, filename: str) -> list[str]:
         try:
             data = json.loads(files.read_text(filename, s.max_edit))
             return sorted(str(entry["name"]) for entry in data)
@@ -211,29 +282,31 @@ def create_app(settings: Settings | None = None, kube=None, run_rcon=rcon.run,
             return []
 
     @private.get("/players")
-    def players():
+    def players(target: Selected):
         try:
-            online, error = console_command("list"), None
+            online, error = console_command(target, "list"), None
         except rcon.RconError as exc:
             online, error = None, str(exc)
         return {"online": online, "error": error,
-                "whitelist": json_names("whitelist.json"), "ops": json_names("ops.json")}
+                "whitelist": json_names(target.files, "whitelist.json"),
+                "ops": json_names(target.files, "ops.json")}
 
     @private.post("/players")
-    def player_action(body: PlayerAction):
+    def player_action(body: PlayerAction, target: Selected):
         name = body.name.strip()
         if body.action not in PLAYER_ACTIONS or not PLAYER.fullmatch(name):
             raise HTTPException(400, "Names are 1-16 letters, digits or underscores.")
         try:
-            result = console_command(PLAYER_ACTIONS[body.action].format(name))
+            result = console_command(target, PLAYER_ACTIONS[body.action].format(name))
         except rcon.RconError as exc:
             raise HTTPException(502, str(exc)) from exc
-        log.info("Player action %s for %s", body.action, name)
+        log.info("Player action %s for %s on %s", body.action, name, target.server.name)
         return {"message": result or "Done."}
 
     # --- files ---
     @private.get("/files")
-    def browse(path: str = ""):
+    def browse(target: Selected, path: str = ""):
+        files = target.files
         with file_errors():
             entries = files.listing(path)
             current = files.relative(files.resolve(path))
@@ -241,19 +314,20 @@ def create_app(settings: Settings | None = None, kube=None, run_rcon=rcon.run,
         return {"path": current, "parent": parent, "entries": entries}
 
     @private.get("/files/download")
-    def download(path: str):
+    def download(target: Selected, path: str):
         with file_errors():
-            target = files.file(path)
-        return FileResponse(target, filename=target.name, media_type="application/octet-stream")
+            file = target.files.file(path)
+        return FileResponse(file, filename=file.name, media_type="application/octet-stream")
 
     @private.get("/files/content")
-    def read_content(path: str):
+    def read_content(target: Selected, path: str):
         with file_errors():
-            content = files.read_text(path, s.max_edit)
+            content = target.files.read_text(path, s.max_edit)
         return {"path": path, "content": content}
 
     @private.post("/files/content")
-    def save(body: FileContent):
+    def save(body: FileContent, target: Selected):
+        files = target.files
         with file_errors():
             original = files.read_text(body.path, s.max_edit)
             # The browser may send CRLF or LF; keep the file's own line endings.
@@ -261,35 +335,25 @@ def create_app(settings: Settings | None = None, kube=None, run_rcon=rcon.run,
             if "\r\n" in original:
                 content = content.replace("\n", "\r\n")
             files.save(body.path, io.BytesIO(content.encode()), s.max_edit)
-        log.info("File saved: %r", body.path)
+        log.info("File saved on %s: %r", target.server.name, body.path)
         return {"message": "Saved. Restart the server if the change needs it."}
 
     @private.post("/files/upload")
-    def upload(upload: UploadFile, path: str = Form("")):
+    def upload(upload: UploadFile, target: Selected, path: str = Form("")):
         with file_errors():
-            files.upload(path, upload.filename or "", upload.file, s.max_upload)
-        log.info("File uploaded to %r", path)
+            target.files.upload(path, upload.filename or "", upload.file, s.max_upload)
+        log.info("File uploaded on %s to %r", target.server.name, path)
         return {"message": "Uploaded."}
 
     @private.post("/files/trash")
-    def trash(body: FilePath):
+    def trash(body: FilePath, target: Selected):
         with file_errors():
-            files.trash(body.path)
-        log.info("Moved to trash: %r", body.path)
+            target.files.trash(body.path)
+        log.info("Moved to trash on %s: %r", target.server.name, body.path)
         return {"message": "Moved to .panel-trash."}
 
     app.include_router(public)
     app.include_router(private)
-
-    # --- front end ---
-    def index():
-        page = dist / "index.html"
-        if not page.is_file():
-            raise HTTPException(404, "The front end is not built.")
-        return FileResponse(page, media_type="text/html")
-
-    for ui_path in UI_PATHS:
-        app.add_api_route(ui_path, index, methods=["GET"])
-    app.mount("/assets", StaticFiles(directory=dist / "assets", check_dir=False), name="assets")
-
+    app.include_router(public_router(s.servers, ping, scan))
+    front_end(app, dist, UI_PATHS)
     return app
