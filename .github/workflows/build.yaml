@@ -59,7 +59,7 @@ jobs:
       - name: Point the manifest at the new image
         working-directory: gitops
         run: |
-          FILE=apps/mc-butter/panel.yaml
+          FILE=apps/mc-butter/values.yaml
           sed -i "s|image: ghcr.io/mrsandwick/mc-butter:.*|image: ghcr.io/mrsandwick/mc-butter:${GITHUB_SHA}|" "$FILE"
           grep -q "mc-butter:${GITHUB_SHA}" "$FILE"
           git config user.name "github-actions[bot]"
