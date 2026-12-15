@@ -142,7 +142,7 @@ export function GuestPage() {
   const up = servers?.filter((server) => server.online).length
   return (
     <div className="title-glow flex min-h-screen flex-col overflow-x-clip">
-      <main className="mx-auto w-full max-w-3xl px-4 py-8 sm:py-12">
+      <main className="mx-auto w-full max-w-6xl px-4 py-8 sm:py-12">
         <header className="mb-8 flex flex-col items-center text-center">
           <h1 className="text-3xl font-semibold tracking-tight">Our Minecraft servers</h1>
           <p className="mt-2 text-sm text-muted">
@@ -151,7 +151,7 @@ export function GuestPage() {
         </header>
         {data.isError && <Notice tone="error">Cannot load the server list right now.</Notice>}
         {servers ? (
-          <div className="grid auto-rows-fr gap-5 sm:grid-cols-2">
+          <div className="grid auto-rows-fr justify-center gap-5 [grid-template-columns:repeat(auto-fit,min(100%,22rem))]">
             {servers.map((server) => (
               <ServerCard key={server.name} server={server} />
             ))}
