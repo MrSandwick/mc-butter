@@ -21,7 +21,7 @@ function ServerSwitcher() {
   if (servers.length < 2) return null
   return (
     <select
-      className={`${field} order-last w-full md:order-none md:mb-3`}
+      className={`picker ${field} order-last w-full md:order-none md:mb-3`}
       aria-label="Server"
       value={current?.name}
       onChange={(event) => {
